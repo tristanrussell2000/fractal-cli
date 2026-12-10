@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::{
     client::SapClient,
     editable_source::EditableAdtObjectType,
     exec_class::{ExecClassError, executor_class_name, rerun_executor, run_generated_source},
+    executor_lock::{ExecutorLockError, lock_executor},
     table::{
         QueryOptions, TableError, TableFieldMetadata, TableMetadata, TableMetadataOptions,
         get_table_metadata, run_query,
@@ -151,6 +155,8 @@ pub enum WriteMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunEnvelope {
+    /// The run ID the executed source carried.
+    pub run: String,
     pub status: String,
     pub subrc: i64,
     pub rows: i64,
@@ -188,6 +194,8 @@ pub enum TableWriteError {
     RowExists { table: String, key: String },
     #[error("the run produced no {ENVELOPE} envelope")]
     NoEnvelope { output: String },
+    #[error("the executor ran another Fractal command's write to {table}, not this one")]
+    ExecutorCrossed { table: String },
 }
 
 impl ReportableError for TableWriteError {
@@ -205,6 +213,7 @@ impl ReportableError for TableWriteError {
             Self::RowNotFound { .. } => "table_write_row_not_found",
             Self::RowExists { .. } => "table_write_row_exists",
             Self::NoEnvelope { .. } => "table_write_no_envelope",
+            Self::ExecutorCrossed { .. } => "table_write_executor_crossed",
         }
     }
 
@@ -243,6 +252,11 @@ impl ReportableError for TableWriteError {
             Self::NoEnvelope { .. } => {
                 "The class ran but printed no result. Its output is in `output`.".to_owned()
             }
+            Self::ExecutorCrossed { table } => format!(
+                "Another Fractal for this SAP user, on another machine or installation, wrote the \
+                 executor at the same moment. This write may or may not have landed: read the row \
+                 with `fractal table data {table}` before retrying."
+            ),
         })
     }
 }
@@ -546,9 +560,13 @@ fn abap_literal(value: &str) -> String {
 /// makes it a compare-and-swap in one statement — it cannot revert a field
 /// somebody else changed in the meantime, and re-running it after it succeeded
 /// changes nothing.
+///
+/// `run_id` is echoed in the envelope, so a run that executed another process's
+/// source is recognised rather than reported as this one's.
 #[must_use]
 pub fn generate_abap(
     class_name: &str,
+    run_id: &str,
     write: &ValidatedTableWrite,
     mode: WriteMode,
     transport_entry: Option<&TransportEntry>,
@@ -576,7 +594,7 @@ pub fn generate_abap(
         abap.push_str(&transport_commit_block(entry));
     }
     abap.push_str(&unlock_block(write));
-    abap.push_str(&envelope_clause());
+    abap.push_str(&envelope_clause(run_id));
     abap
 }
 
@@ -1012,13 +1030,13 @@ const fn settle_clause(mode: WriteMode) -> &'static str {
 /// The one line the client reads. A run that dies prints nothing at all — a
 /// short dump answers 500 with an empty body — so the envelope's absence is
 /// the failure signal.
-fn envelope_clause() -> String {
+fn envelope_clause(run_id: &str) -> String {
     format!(
         "
 
     REPLACE ALL OCCURRENCES OF '\"' IN lv_detail WITH ''''.
     REPLACE ALL OCCURRENCES OF '\\' IN lv_detail WITH '/'.
-    out->write( |\\{{\"envelope\":\"{ENVELOPE}\",\"status\":\"{{ lv_status }}\",\"subrc\":{{ lv_subrc }},\"rows\":{{ lv_rows }},\"detail\":\"{{ lv_detail }}\"\\}}| ).
+    out->write( |\\{{\"envelope\":\"{ENVELOPE}\",\"run\":\"{run_id}\",\"status\":\"{{ lv_status }}\",\"subrc\":{{ lv_subrc }},\"rows\":{{ lv_rows }},\"detail\":\"{{ lv_detail }}\"\\}}| ).
   ENDMETHOD.
 ENDCLASS.
 "
@@ -1044,6 +1062,11 @@ pub fn parse_envelope(output: &str) -> Result<RunEnvelope, TableWriteError> {
             continue;
         }
         return Ok(RunEnvelope {
+            run: value
+                .get("run")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             status: value
                 .get("status")
                 .and_then(serde_json::Value::as_str)
@@ -1100,6 +1123,8 @@ pub enum TableWriteRunError {
     },
     #[error(transparent)]
     Exec(#[from] ExecClassError),
+    #[error(transparent)]
+    ExecutorLock(#[from] ExecutorLockError),
     #[error("could not record the change in the journal: {0}")]
     Journal(#[from] JournalError),
     /// The generated class ran and answered, but did not write the row.
@@ -1186,6 +1211,7 @@ impl ReportableError for TableWriteRunError {
             Self::Read { .. } => "table_write_read_failed",
             Self::Transport { source, .. } => source.code(),
             Self::Exec(error) => error.code(),
+            Self::ExecutorLock(error) => error.code(),
             Self::Journal(error) => error.code(),
             Self::NotWritten(error) => error.code(),
         }
@@ -1197,6 +1223,7 @@ impl ReportableError for TableWriteRunError {
             Self::Read { source, .. } => source.status(),
             Self::Transport { source, .. } => source.status(),
             Self::Exec(error) => error.status(),
+            Self::ExecutorLock(error) => error.status(),
             Self::Journal(error) => error.status(),
             Self::NotWritten(_) => None,
         }
@@ -1208,6 +1235,7 @@ impl ReportableError for TableWriteRunError {
             Self::Read { source, .. } => source.hint(),
             Self::Transport { source, .. } => source.hint(),
             Self::Exec(error) => error.hint(),
+            Self::ExecutorLock(error) => error.hint(),
             Self::Journal(error) => error.hint(),
             Self::NotWritten(error) => error.hint(),
         }
@@ -1218,6 +1246,41 @@ impl ReportableError for TableWriteRunError {
             Self::NotWritten(error) => error.suggested_command(),
             _ => None,
         }
+    }
+}
+
+static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// A token unique to one write, compiled into the executor and echoed back.
+fn new_run_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let sequence = RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let digest = Sha256::digest(format!("{}-{nanos}-{sequence}", std::process::id()));
+    digest.iter().take(8).fold(String::new(), |mut id, byte| {
+        let _ = write!(id, "{byte:02x}");
+        id
+    })
+}
+
+/// Refuses an envelope printed by another write's source.
+///
+/// # Errors
+///
+/// Returns [`TableWriteError::ExecutorCrossed`] when the run IDs differ. An
+/// envelope with no run ID comes from an older Fractal and is refused too.
+pub fn ensure_own_run(
+    envelope: &RunEnvelope,
+    run_id: &str,
+    table: &str,
+) -> Result<(), TableWriteError> {
+    if envelope.run == run_id {
+        Ok(())
+    } else {
+        Err(TableWriteError::ExecutorCrossed {
+            table: table.to_owned(),
+        })
     }
 }
 
@@ -1281,7 +1344,11 @@ pub async fn write_table_row(
     let validated = resolve_changes(&metadata, request, &row)?;
 
     let class = executor_class_name(username);
-    let abap = generate_abap(&class, &validated, mode, transport_entry.as_ref());
+    let run_id = new_run_id();
+    let abap = generate_abap(&class, &run_id, &validated, mode, transport_entry.as_ref());
+
+    // Taken before the journal entry, so a write that never ran records nothing.
+    let executor = lock_executor(sap.base_url(), username).await?;
 
     // Recorded before the run, not after: an operation whose before-image was
     // never written has no recovery at all. A dry run changes nothing and so
@@ -1322,6 +1389,10 @@ pub async fn write_table_row(
         let retried = rerun_executor(sap, username).await?;
         parse_envelope(&retried)?
     };
+    drop(executor);
+    // The local lock cannot see another machine or another installation. The
+    // journal entry stays pending: whether this write landed is unknown.
+    ensure_own_run(&envelope, &run_id, &validated.table)?;
 
     // The after-image is read back rather than assembled from what was sent.
     // Constructing it would assert the write landed; reading it is what every
@@ -1811,7 +1882,13 @@ mod tests {
             &row(),
         )
         .unwrap();
-        let abap = generate_abap("ZCL_X", &write, WriteMode::Execute, None);
+        let abap = generate_abap(
+            "ZCL_X",
+            "0123456789abcdef",
+            &write,
+            WriteMode::Execute,
+            None,
+        );
 
         assert!(
             abap.contains("UPDATE zsample_record SET status = @lv_new0"),
@@ -1850,7 +1927,13 @@ mod tests {
         // statement guards on. This is what stops an undo reverting a change
         // somebody else made after the write it reverses.
         assert_eq!(write.changes[0].before, "DONE");
-        let abap = generate_abap("ZCL_X", &write, WriteMode::Execute, None);
+        let abap = generate_abap(
+            "ZCL_X",
+            "0123456789abcdef",
+            &write,
+            WriteMode::Execute,
+            None,
+        );
         assert!(abap.contains("lv_old0 = 'DONE'"), "{abap}");
     }
 
@@ -1865,7 +1948,13 @@ mod tests {
         let entry = TransportEntry {
             task: "A4HK900671".to_owned(),
         };
-        let abap = generate_abap("ZCL_X", &write, WriteMode::Execute, Some(&entry));
+        let abap = generate_abap(
+            "ZCL_X",
+            "0123456789abcdef",
+            &write,
+            WriteMode::Execute,
+            Some(&entry),
+        );
 
         // The simulated append comes first: a task that will not take the entry
         // must refuse the whole operation rather than leave the row changed and
@@ -1899,7 +1988,13 @@ mod tests {
         .unwrap();
         // No transport entry: the client still leads the lock key, as it does
         // in SE16N's, or the two locks would never collide.
-        let abap = generate_abap("ZCL_X", &write, WriteMode::Execute, None);
+        let abap = generate_abap(
+            "ZCL_X",
+            "0123456789abcdef",
+            &write,
+            WriteMode::Execute,
+            None,
+        );
 
         assert!(abap.contains("mandt TYPE zsample_record-mandt,"), "{abap}");
         assert!(abap.contains("id TYPE zsample_record-id,"), "{abap}");
@@ -1947,7 +2042,13 @@ mod tests {
         let entry = TransportEntry {
             task: "A4HK900671".to_owned(),
         };
-        let abap = generate_abap("ZCL_X", &write, WriteMode::Execute, Some(&entry));
+        let abap = generate_abap(
+            "ZCL_X",
+            "0123456789abcdef",
+            &write,
+            WriteMode::Execute,
+            Some(&entry),
+        );
 
         assert!(
             abap.contains("item_uuid TYPE zsample_item-item_uuid,"),
@@ -2016,7 +2117,13 @@ mod tests {
         let entry = TransportEntry {
             task: "A4HK900671".to_owned(),
         };
-        let abap = generate_abap("ZCL_X", &write, WriteMode::DryRun, Some(&entry));
+        let abap = generate_abap(
+            "ZCL_X",
+            "0123456789abcdef",
+            &write,
+            WriteMode::DryRun,
+            Some(&entry),
+        );
 
         assert!(abap.contains("wi_simulation         = 'X'"));
         assert!(!abap.contains("wi_simulation         = ' '"), "{abap}");
@@ -2030,7 +2137,7 @@ mod tests {
             &row(),
         )
         .unwrap();
-        let abap = generate_abap("ZCL_X", &write, WriteMode::DryRun, None);
+        let abap = generate_abap("ZCL_X", "0123456789abcdef", &write, WriteMode::DryRun, None);
 
         assert!(abap.contains("ROLLBACK WORK."));
         assert!(!abap.contains("COMMIT WORK."), "{abap}");
@@ -2052,6 +2159,7 @@ mod tests {
             std::env::var("FRACTAL_DUMP_ABAP").unwrap(),
             generate_abap(
                 "ZCL_FRACTAL_EXEC_DEVELOPER",
+                "0123456789abcdef",
                 &write,
                 WriteMode::Execute,
                 None,
@@ -2178,7 +2286,13 @@ mod tests {
 
         assert_eq!(write.keys.len(), 1);
         assert_eq!(write.keys[0].field, "ID");
-        let abap = generate_abap("ZCL_X", &write, WriteMode::Execute, None);
+        let abap = generate_abap(
+            "ZCL_X",
+            "0123456789abcdef",
+            &write,
+            WriteMode::Execute,
+            None,
+        );
         assert!(
             abap.contains("INSERT zsample_record FROM @ls_row"),
             "{abap}"
@@ -2217,7 +2331,13 @@ mod tests {
     #[test]
     fn a_delete_is_by_key_under_the_lock() {
         let write = validate(&metadata(), &delete_request(&[("id", "R1")]), &row()).unwrap();
-        let abap = generate_abap("ZCL_X", &write, WriteMode::Execute, None);
+        let abap = generate_abap(
+            "ZCL_X",
+            "0123456789abcdef",
+            &write,
+            WriteMode::Execute,
+            None,
+        );
 
         assert!(
             abap.contains("DELETE FROM zsample_record WHERE id = @lv_k0"),
@@ -2248,7 +2368,13 @@ mod tests {
                 row()
             };
             let write = validate(&metadata(), &request, &existing).unwrap();
-            let abap = generate_abap("ZCL_X", &write, WriteMode::Execute, None);
+            let abap = generate_abap(
+                "ZCL_X",
+                "0123456789abcdef",
+                &write,
+                WriteMode::Execute,
+                None,
+            );
             assert!(abap.contains("ENQUEUE_E_TABLEE"), "{operation:?}");
             assert!(abap.contains("DEQUEUE_E_TABLEE"), "{operation:?}");
         }
@@ -2257,11 +2383,53 @@ mod tests {
     #[test]
     fn reads_the_envelope_out_of_the_output() {
         let envelope = parse_envelope(
-            "noise\n{\"envelope\":\"fractal.table.v1\",\"status\":\"applied\",\"subrc\":0,\"rows\":1,\"detail\":\"\"}\n",
+            "noise\n{\"envelope\":\"fractal.table.v1\",\"run\":\"0123456789abcdef\",\"status\":\"applied\",\"subrc\":0,\"rows\":1,\"detail\":\"\"}\n",
         )
         .unwrap();
+        assert_eq!(envelope.run, "0123456789abcdef");
         assert_eq!(envelope.status, "applied");
         assert_eq!(envelope.rows, 1);
+        assert!(ensure_own_run(&envelope, "0123456789abcdef", "ZSAMPLE").is_ok());
+    }
+
+    #[test]
+    fn refuses_an_envelope_from_another_run() {
+        let other = parse_envelope(
+            "{\"envelope\":\"fractal.table.v1\",\"run\":\"fedcba9876543210\",\"status\":\"applied\",\"subrc\":0,\"rows\":1,\"detail\":\"\"}",
+        )
+        .unwrap();
+        let older = parse_envelope(
+            "{\"envelope\":\"fractal.table.v1\",\"status\":\"applied\",\"subrc\":0,\"rows\":1,\"detail\":\"\"}",
+        )
+        .unwrap();
+        for envelope in [other, older] {
+            let error = ensure_own_run(&envelope, "0123456789abcdef", "ZSAMPLE").unwrap_err();
+            assert_eq!(error.code(), "table_write_executor_crossed");
+        }
+    }
+
+    #[test]
+    fn the_generated_class_echoes_its_run_id() {
+        let write = validate(
+            &metadata(),
+            &request(&[("id", "R1")], &[("status", "DONE")]),
+            &row(),
+        )
+        .unwrap();
+        let abap = generate_abap(
+            "ZCL_X",
+            "0123456789abcdef",
+            &write,
+            WriteMode::Execute,
+            None,
+        );
+        assert!(abap.contains("\"run\":\"0123456789abcdef\""), "{abap}");
+    }
+
+    #[test]
+    fn run_ids_differ_between_writes() {
+        assert_ne!(new_run_id(), new_run_id());
+        assert_eq!(new_run_id().len(), 16);
     }
 
     #[test]

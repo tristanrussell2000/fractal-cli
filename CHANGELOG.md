@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Two `fractal table set | insert | remove` commands by the same SAP user no longer fail each other
+  with a 403 when they run at the same time. The second waits for the first (saying so on stderr)
+  and after 60 seconds gives up with `table_write_executor_busy`, having written nothing.
+- A table write whose result came from another Fractal's write, from another machine or
+  installation as the same SAP user, is refused with `table_write_executor_crossed` instead of
+  reporting the other write's result as its own.
+
 ## 0.15.0
 
 ### Added

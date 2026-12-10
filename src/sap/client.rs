@@ -225,6 +225,11 @@ impl SapClient {
         &self.username
     }
 
+    #[must_use]
+    pub fn base_url(&self) -> &str {
+        self.base_url.as_str()
+    }
+
     /// Records where the password came from, so a 401 can name it: a stale
     /// environment variable outranks the keychain without saying so.
     #[must_use]
