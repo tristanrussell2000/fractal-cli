@@ -5,8 +5,8 @@ use super::{
     class_include::ClassInclude,
     client::SapClient,
     edit_session::{
-        AdtEditSessionError, AdtObjectLock, acquire_adt_object_lock, create_class_include,
-        read_adt_source_in_stateful_session, release_adt_object_lock, write_adt_source,
+        AdtEditSessionError, AdtObjectLock, LockedWorkError, create_class_include,
+        read_adt_source_in_stateful_session, with_object_lock, write_adt_source,
     },
     editable_source::{
         AdtSourceReadError, AdtSourceSnapshot, EditableAdtSourceIdentity, ValidatedAdtEditTarget,
@@ -47,6 +47,16 @@ pub(super) enum InactiveSourceSaveError<E> {
     AbandonedLock(Box<Self>),
 }
 
+impl<E> InactiveSourceSaveError<E> {
+    fn abandoned_if(self, still_locked: bool) -> Self {
+        if still_locked {
+            Self::AbandonedLock(Box::new(self))
+        } else {
+            self
+        }
+    }
+}
+
 /// Whether the target's source exists yet. Only a class's test-classes include
 /// can be missing; it is created under the same lock as the write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +69,7 @@ pub(super) enum TargetSource {
 ///
 /// The planner is synchronous because it operates only on the exact source snapshot
 /// read under the lock. If both planning or writing and unlock fail, the original
-/// operation error wins, while unlock is still attempted.
+/// operation error wins, carried in [`InactiveSourceSaveError::AbandonedLock`].
 pub(super) async fn save_inactive_source_atomically<M, E, F>(
     sap: &mut SapClient,
     target: &ValidatedAdtEditTarget,
@@ -70,31 +80,28 @@ where
     F: FnOnce(&AdtSourceSnapshot) -> Result<PlannedInactiveSourceChange<M>, E>,
 {
     let identity = &target.identity;
-    let lock = acquire_adt_object_lock(sap, &identity.object_uri, target.transport.as_deref())
-        .await
-        .map_err(InactiveSourceSaveError::Session)?;
-    let operation = plan_and_write_while_locked(sap, identity, &lock, source, planner).await;
-    let unlock = release_adt_object_lock(sap, &identity.object_uri, &lock).await;
-
-    let (original, change) = match operation {
-        Err(primary) => {
-            // A cleanup failure must not replace the planning/read/write
-            // failure that caused this, but whether the lock survived is state
-            // the caller needs, so it is carried rather than discarded.
-            return Err(if unlock.is_err() {
-                InactiveSourceSaveError::AbandonedLock(Box::new(primary))
-            } else {
-                primary
-            });
-        }
-        Ok(value) => value,
+    let locked = with_object_lock(
+        sap,
+        &identity.object_uri,
+        target.transport.as_deref(),
+        async |sap, lock| plan_and_write_while_locked(sap, identity, lock, source, planner).await,
+    )
+    .await;
+    let ((original, change), still_locked) = match locked {
+        Ok(released) => (released.value, released.still_locked),
+        Err(LockedWorkError::Lock(error)) => return Err(InactiveSourceSaveError::Session(error)),
+        Err(LockedWorkError::Work {
+            error,
+            still_locked,
+        }) => return Err(error.abandoned_if(still_locked)),
     };
-    let still_locked = unlock.is_err();
 
     let stored = read_adt_source_by_identity(sap, identity, AdtVersion::Inactive)
         .await
         .map(|read| read.snapshot)
-        .map_err(InactiveSourceSaveError::StoredSourceRead)?;
+        .map_err(|error| {
+            InactiveSourceSaveError::StoredSourceRead(error).abandoned_if(still_locked)
+        })?;
 
     Ok(SavedInactiveSourceChange {
         original,

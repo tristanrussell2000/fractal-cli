@@ -25,13 +25,14 @@ use super::{
     adt_version::AdtVersion,
     client::{SapClient, SapClientError, SapHttpErrorKind},
     edit_session::{
-        AdtEditSessionError, acquire_adt_object_lock, release_adt_object_lock,
-        stateful_session_headers,
+        AdtEditSessionError, LockedWorkError, TRANSPORT_REFUSED, lock_left_hint,
+        stateful_session_headers, with_object_lock,
     },
     editable_source::canonicalize_transport_request,
     find_child, find_non_empty_attribute,
     package::{PackageError, get_package_contents},
     package_authorization::{PackageAuthorizationError, authorize_known_package},
+    transport_check::is_transport_refusal,
 };
 use crate::config::EditPolicy;
 use crate::pattern::glob_matches;
@@ -163,6 +164,19 @@ pub enum PackageLifecycleError {
     },
     #[error("SAP accepted the delete but package {name} can still be read")]
     NotDeleted { name: String },
+    /// Wraps the cause when the package's lock outlived it.
+    #[error(transparent)]
+    AbandonedLock(Box<Self>),
+}
+
+impl PackageLifecycleError {
+    fn abandoned_if(self, still_locked: bool) -> Self {
+        if still_locked {
+            Self::AbandonedLock(Box::new(self))
+        } else {
+            self
+        }
+    }
 }
 
 fn describe_contents(items: &[String], subpackages: &[String]) -> String {
@@ -201,8 +215,10 @@ impl ReportableError for PackageLifecycleError {
             Self::CreateRefused { .. } => "package_create_failed",
             Self::NotCreated { .. } => "package_create_not_verified",
             Self::Lock { .. } => "package_lock_failed",
+            Self::DeleteRefused { source, .. } if is_transport_refusal(source) => TRANSPORT_REFUSED,
             Self::DeleteRefused { .. } => "package_delete_failed",
             Self::NotDeleted { .. } => "package_delete_not_verified",
+            Self::AbandonedLock(error) => error.code(),
         }
     }
 
@@ -215,6 +231,7 @@ impl ReportableError for PackageLifecycleError {
             | Self::DeleteRefused { source, .. } => sap_http_status(Some(source)),
             Self::Contents { source, .. } => source.status(),
             Self::Lock { source, .. } => source.status(),
+            Self::AbandonedLock(error) => error.status(),
             _ => None,
         }
     }
@@ -268,6 +285,7 @@ impl ReportableError for PackageLifecycleError {
             Self::NotDeleted { .. } => {
                 "Check whether it still exists before retrying.".to_owned()
             }
+            Self::AbandonedLock(error) => lock_left_hint(error.hint()),
         })
     }
 
@@ -281,6 +299,7 @@ impl ReportableError for PackageLifecycleError {
             Self::NotCreated { name } | Self::NotDeleted { name } => {
                 Some(suggested_command::object_xml(&package_uri(name)))
             }
+            Self::AbandonedLock(error) => error.suggested_command(),
             _ => None,
         }
     }
@@ -443,30 +462,43 @@ pub async fn delete_package(
         });
     }
 
-    let lock = acquire_adt_object_lock(sap, &uri, transport.as_deref())
-        .await
-        .map_err(|source| PackageLifecycleError::Lock {
-            name: name.clone(),
-            source,
-        })?;
-    let mut query = vec![("lockHandle", lock.handle())];
-    if let Some(transport) = &transport {
-        query.push(("corrNr", transport.as_str()));
-    }
-    if let Err(source) = sap.delete(&uri, &query, stateful_session_headers()).await {
-        // The package is still there, so its lock still means something.
-        let _ = release_adt_object_lock(sap, &uri, &lock).await;
-        return Err(if still_contains_objects(&source) {
-            PackageLifecycleError::PendingDeletions { name, source }
-        } else {
-            PackageLifecycleError::DeleteRefused { name, source }
-        });
-    }
-
+    let locked = with_object_lock(sap, &uri, transport.as_deref(), async |sap, lock| {
+        let mut query = vec![("lockHandle", lock.handle())];
+        if let Some(transport) = lock.transport() {
+            query.push(("corrNr", transport));
+        }
+        match sap.delete(&uri, &query, stateful_session_headers()).await {
+            Ok(()) => Ok(()),
+            Err(source) if still_contains_objects(&source) => {
+                Err(PackageLifecycleError::PendingDeletions {
+                    name: name.clone(),
+                    source,
+                })
+            }
+            Err(source) => Err(PackageLifecycleError::DeleteRefused {
+                name: name.clone(),
+                source,
+            }),
+        }
+    })
+    .await;
     // The lock outlives the package it was taken on, and holds the name.
-    let name_still_locked = release_adt_object_lock(sap, &uri, &lock).await.is_err();
-    if read_package(sap, &name).await?.is_some() {
-        return Err(PackageLifecycleError::NotDeleted { name });
+    let name_still_locked = match locked {
+        Ok(released) => released.still_locked,
+        Err(LockedWorkError::Lock(source)) => {
+            return Err(PackageLifecycleError::Lock { name, source });
+        }
+        Err(LockedWorkError::Work {
+            error,
+            still_locked,
+        }) => return Err(error.abandoned_if(still_locked)),
+    };
+    let still_there = read_package(sap, &name)
+        .await
+        .map_err(|error| error.abandoned_if(name_still_locked))?
+        .is_some();
+    if still_there {
+        return Err(PackageLifecycleError::NotDeleted { name }.abandoned_if(name_still_locked));
     }
     Ok(PackageDeletionResult {
         name_still_locked,

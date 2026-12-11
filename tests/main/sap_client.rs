@@ -1,7 +1,8 @@
 use fractal::{
     config::Profile,
     credentials::PasswordSource,
-    sap::client::{SapClient, SapClientError},
+    reportable_error::ReportableError,
+    sap::client::{SESSION_LOST_MESSAGE, SapClient, SapClientError, SapHttpErrorKind},
 };
 use reqwest::header::{HeaderMap, HeaderValue};
 use wiremock::{
@@ -243,4 +244,114 @@ async fn discovery_http_statuses_are_classified() {
             other => panic!("expected HTTP error, got {other:?}"),
         }
     }
+}
+
+#[tokio::test]
+async fn a_session_sap_no_longer_has_is_its_own_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/sap/bc/adt/programs/programs/zsample"))
+        .respond_with(ResponseTemplate::new(400).set_body_string(
+            "<html><head><title>Service cannot be reached</title></head><body><p>400 Session not found</p></body></html>",
+        ))
+        .mount(&server)
+        .await;
+
+    let client = SapClient::new(&profile(server.uri()), "password".to_owned()).unwrap();
+    let error = client
+        .get_text("/sap/bc/adt/programs/programs/zsample")
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        SapClientError::Http {
+            kind: SapHttpErrorKind::SessionLost,
+            ..
+        }
+    ));
+    assert_eq!(error.code(), "sap_session_lost");
+    assert!(error.to_string().contains(SESSION_LOST_MESSAGE));
+}
+
+#[tokio::test]
+async fn any_other_bad_request_is_not_a_lost_session() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/sap/bc/adt/programs/programs/zsample"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_string("<error><message>Bad name</message></error>"),
+        )
+        .mount(&server)
+        .await;
+
+    let client = SapClient::new(&profile(server.uri()), "password".to_owned()).unwrap();
+    let error = client
+        .get_text("/sap/bc/adt/programs/programs/zsample")
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.code(), "http_error");
+}
+
+async fn mount_discovery_and_logoff(server: &MockServer, logoffs: u64) {
+    Mock::given(method("GET"))
+        .and(path("/sap/bc/adt/core/discovery"))
+        .respond_with(ResponseTemplate::new(200).insert_header("x-csrf-token", "token"))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/sap/public/bc/icf/logoff"))
+        .and(query_param("sap-client", "903"))
+        .and(basic_auth("developer", "password"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(logoffs)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/sap/bc/adt/programs/programs/zsample"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn restarting_a_stateful_session_logs_it_off() {
+    let server = MockServer::start().await;
+    mount_discovery_and_logoff(&server, 1).await;
+
+    let mut client = SapClient::new(&profile(server.uri()), "password".to_owned()).unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "X-sap-adt-sessiontype",
+        HeaderValue::from_static("stateful"),
+    );
+    client
+        .post_text("/sap/bc/adt/programs/programs/zsample", &[], None, headers)
+        .await
+        .unwrap();
+
+    assert!(client.restart_session().await.unwrap());
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_session_never_made_stateful_is_not_logged_off() {
+    let server = MockServer::start().await;
+    mount_discovery_and_logoff(&server, 0).await;
+
+    let mut client = SapClient::new(&profile(server.uri()), "password".to_owned()).unwrap();
+    client
+        .post_text(
+            "/sap/bc/adt/programs/programs/zsample",
+            &[],
+            None,
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+
+    assert!(client.restart_session().await.unwrap());
+    server.verify().await;
 }

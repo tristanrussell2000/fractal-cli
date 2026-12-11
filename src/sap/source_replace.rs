@@ -10,7 +10,7 @@ use super::{
     adt_version::AdtVersion,
     class_include::ClassInclude,
     client::{SapClient, SapClientError},
-    edit_session::AdtEditSessionError,
+    edit_session::{AdtEditSessionError, lock_left_hint},
     editable_source::{
         AdtEditTargetValidationError, AdtSourceReadError, AdtSourceSnapshot, EditableAdtObjectType,
         EditableAdtSourceIdentity, ValidatedAdtEditTarget, read_adt_source_by_identity,
@@ -144,10 +144,10 @@ impl ReportableError for AdtSourceReplacementError {
             Self::Session(AdtEditSessionError::SourceWriteFailed { .. }) => {
                 "edit_source_replacement_write_failed"
             }
-            Self::Session(AdtEditSessionError::UnlockFailed(_)) => {
-                "edit_source_replacement_unlock_failed"
-            }
-            Self::Session(error @ AdtEditSessionError::IncludeCreateFailed { .. }) => error.code(),
+            Self::Session(
+                error @ (AdtEditSessionError::UnlockFailed(_)
+                | AdtEditSessionError::IncludeCreateFailed { .. }),
+            ) => error.code(),
             // A missing include keeps its own code: it is the one read failure
             // with an ordinary cause, and a caller has to be able to tell.
             Self::LockedSourceRead(error @ AdtSourceReadError::IncludeNotFound { .. })
@@ -172,10 +172,7 @@ impl ReportableError for AdtSourceReplacementError {
             Self::StagedByAnother(error) => error.hint()?,
             // The cause keeps its own advice; the stuck lock is appended,
             // because clearing it has to happen before any retry.
-            Self::AbandonedLock(primary) => format!(
-                "{} Releasing its lock also failed, so the object is still locked: clear the lock before retrying, or the next attempt will fail on the lock rather than the original cause.",
-                primary.hint().unwrap_or_default()
-            ),
+            Self::AbandonedLock(primary) => lock_left_hint(primary.hint()),
             Self::LockedSourceRead(error) | Self::PreviewSourceRead(error) => error.hint()?,
             Self::Validation(error) => error.hint()?,
             Self::PackageNotAllowed(error) => error.hint()?,

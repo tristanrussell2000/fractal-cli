@@ -562,6 +562,7 @@ async fn a_replacement_over_another_users_staged_edit_is_refused_before_the_lock
         .lock_request(None)
         .respond_with(ResponseTemplate::new(200))
         .expect(0)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
     SESSION
@@ -716,6 +717,7 @@ async fn a_colleagues_staged_include_refuses_a_write_to_that_include() {
         .lock_request(None)
         .respond_with(ResponseTemplate::new(200))
         .expect(0)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
 

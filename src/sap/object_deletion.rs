@@ -23,8 +23,8 @@ use super::{
     class_include::ClassInclude,
     client::{SapClient, SapClientError},
     edit_session::{
-        AdtEditSessionError, acquire_adt_object_lock, release_adt_object_lock,
-        stateful_session_headers,
+        AdtEditSessionError, LockedWorkError, TRANSPORT_REFUSED, lock_left_hint,
+        stateful_session_headers, with_object_lock,
     },
     editable_source::{
         AdtEditTargetValidationError, AdtSourceReadError, EditableAdtObjectType,
@@ -36,6 +36,7 @@ use super::{
     object_family::AdtObjectFamily,
     object_usages::{ObjectUsagesError, UsageReference, get_object_usages},
     package_authorization::package_of_object_xml,
+    transport_check::{TransportRefusal, explain_refusal, is_transport_refusal},
 };
 use crate::journal::JournalError;
 use crate::journal::entry::{JournalEntry, RecordedObject, Stream};
@@ -112,6 +113,8 @@ pub enum AdtObjectDeletionError {
         forced_past: Vec<String>,
         #[source]
         source: SapClientError,
+        /// Who holds the object, when SAP refused the delete over its transport.
+        refusal: Option<Box<TransportRefusal>>,
     },
     #[error("SAP accepted the delete request, but the object still exists")]
     NotDeleted { identity: Box<AdtObjectIdentity> },
@@ -144,6 +147,16 @@ pub enum AdtObjectDeletionError {
     AbandonedLock(Box<Self>),
 }
 
+impl AdtObjectDeletionError {
+    fn abandoned_if(self, still_locked: bool) -> Self {
+        if still_locked {
+            Self::AbandonedLock(Box::new(self))
+        } else {
+            self
+        }
+    }
+}
+
 impl ReportableError for AdtObjectDeletionError {
     fn code(&self) -> &'static str {
         match self {
@@ -155,6 +168,7 @@ impl ReportableError for AdtObjectDeletionError {
             Self::Session(error) if error.is_transport_refusal() => error.code(),
             Self::Session(_) => "edit_delete_lock_failed",
             Self::BindingPublished { .. } => "edit_delete_binding_published",
+            Self::DeleteRequest { source, .. } if is_transport_refusal(source) => TRANSPORT_REFUSED,
             Self::DeleteRequest { .. } => "edit_delete_request_failed",
             Self::NotDeleted { .. } => "edit_delete_not_verified",
             Self::Verification { .. } => "edit_delete_verification_failed",
@@ -188,13 +202,17 @@ impl ReportableError for AdtObjectDeletionError {
                 summarize(usages)
             ),
             Self::Session(error) => return error.hint(),
-            Self::AbandonedLock(primary) => format!(
-                "{} Releasing its lock also failed, so the object is still locked: clear the lock before retrying, or the next attempt will fail on the lock rather than the original cause.",
-                primary.hint().unwrap_or_default()
-            ),
+            Self::AbandonedLock(primary) => lock_left_hint(primary.hint()),
             Self::BindingPublished { identity, .. } => format!(
                 "The binding was not deleted. Unpublish it first with `fractal binding unpublish --name {}`, then delete it.",
                 identity.name
+            ),
+            Self::DeleteRequest {
+                refusal: Some(refusal),
+                ..
+            } if refusal.hint().is_some() => format!(
+                "The object was not deleted. {}",
+                refusal.hint().unwrap_or_default()
             ),
             Self::DeleteRequest { forced_past, .. } if !forced_past.is_empty() => format!(
                 "The object was not deleted. SAP refuses to delete an object that active objects still use, which --force cannot override; here that is {}. Remove the reference from each and activate it, then delete.",
@@ -236,6 +254,10 @@ impl ReportableError for AdtObjectDeletionError {
                 Some(suggested_command::binding_show(&identity.name))
             }
             Self::Session(error) => error.suggested_command(),
+            Self::DeleteRequest {
+                refusal: Some(refusal),
+                ..
+            } => refusal.suggested_command(),
             _ => None,
         }
     }
@@ -373,68 +395,67 @@ pub async fn delete_validated_adt_object(
         });
     }
 
-    let lock = acquire_adt_object_lock(sap, &identity.object_uri, transport.as_deref())
-        .await
-        .map_err(AdtObjectDeletionError::Session)?;
-
-    // The before-image is read here and nowhere earlier: under the lock the
-    // delete already holds, so what is recorded is what is destroyed rather
-    // than what the object looked like a moment before somebody else touched
-    // it. A failure to record it stops the delete, because this is the only
-    // copy there will ever be.
-    let entry = match journal {
-        Some(journal) => match record_deletion(sap, journal, &identity, transport.as_deref()).await
-        {
-            Ok(entry) => Some(entry),
-            Err(failure) => {
-                return Err(release_lock_and_report(sap, &identity, &lock, failure).await);
+    let locked = with_object_lock(
+        sap,
+        &identity.object_uri,
+        transport.as_deref(),
+        async |sap, lock| {
+            // The before-image is read here and nowhere earlier: under the lock
+            // the delete already holds, so what is recorded is what is
+            // destroyed rather than what the object looked like a moment
+            // before somebody else touched it. A failure to record it stops
+            // the delete, because this is the only copy there will ever be.
+            let entry = match journal {
+                Some(journal) => {
+                    Some(record_deletion(sap, journal, &identity, lock.transport()).await?)
+                }
+                None => None,
+            };
+            let mut query = vec![("lockHandle", lock.handle())];
+            if let Some(transport) = lock.transport() {
+                query.push(("corrNr", transport));
             }
-        },
-        None => None,
-    };
-
-    let mut query = vec![("lockHandle", lock.handle())];
-    if let Some(transport) = &transport {
-        query.push(("corrNr", transport.as_str()));
-    }
-    let deleted = sap
-        .delete(&identity.object_uri, &query, stateful_session_headers())
-        .await;
-
-    if let Err(source) = deleted {
-        // Deliberately ignored: a cleanup failure must not replace the cause,
-        // and the delete is the failure worth reporting.
-        let _ = resolve(journal, entry, Resolution::Failed);
-        // The object still exists, so its lock still means something. The
-        // delete failure stays the reported cause — a cleanup failure must not
-        // mask it — but whether the lock survived is state the caller needs,
-        // so it is carried rather than discarded.
-        let abandoned_lock = release_adt_object_lock(sap, &identity.object_uri, &lock)
-            .await
-            .is_err();
-        let failure = if is_published_binding_refusal(&identity, &source) {
-            AdtObjectDeletionError::BindingPublished {
-                identity: Box::new(identity),
-                source,
+            let Err(source) = sap
+                .delete(&identity.object_uri, &query, stateful_session_headers())
+                .await
+            else {
+                return Ok(entry);
+            };
+            // Deliberately ignored: a cleanup failure must not replace the
+            // cause, and the delete is the failure worth reporting.
+            let _ = resolve(journal, entry, Resolution::Failed);
+            if is_published_binding_refusal(&identity, &source) {
+                return Err(AdtObjectDeletionError::BindingPublished {
+                    identity: Box::new(identity.clone()),
+                    source,
+                });
             }
-        } else {
-            AdtObjectDeletionError::DeleteRequest {
-                identity: Box::new(identity),
+            let refusal = explain_refusal(
+                sap,
+                &identity.object_uri,
+                lock.transport(),
+                &source,
+                stateful_session_headers(),
+            )
+            .await;
+            Err(AdtObjectDeletionError::DeleteRequest {
+                identity: Box::new(identity.clone()),
                 forced_past: direct_usages.clone(),
                 source,
-            }
-        };
-        return Err(if abandoned_lock {
-            AdtObjectDeletionError::AbandonedLock(Box::new(failure))
-        } else {
-            failure
-        });
-    }
-
+                refusal,
+            })
+        },
+    )
+    .await;
     // The lock outlives the object it was taken on, and holds the name.
-    let name_still_locked = release_adt_object_lock(sap, &identity.object_uri, &lock)
-        .await
-        .is_err();
+    let (entry, name_still_locked) = match locked {
+        Ok(released) => (released.value, released.still_locked),
+        Err(LockedWorkError::Lock(error)) => return Err(AdtObjectDeletionError::Session(error)),
+        Err(LockedWorkError::Work {
+            error,
+            still_locked,
+        }) => return Err(error.abandoned_if(still_locked)),
+    };
     let gone = verify_object_is_gone(sap, &identity).await;
     // The object is gone either way the read-back landed, so the entry is
     // resolved before the result is reported.
@@ -448,7 +469,7 @@ pub async fn delete_validated_adt_object(
             Resolution::Failed
         },
     );
-    gone?;
+    gone.map_err(|error| error.abandoned_if(name_still_locked))?;
 
     Ok(AdtObjectDeletionResult {
         journal_entry_incomplete,
@@ -590,23 +611,6 @@ fn describe(metadata: &str) -> (Option<String>, Option<String>) {
         .ok()
         .and_then(|document| find_non_empty_attribute(document.root_element(), "description"));
     (package, description)
-}
-
-/// Releases the lock a refused delete still holds, keeping the original cause.
-async fn release_lock_and_report(
-    sap: &mut SapClient,
-    identity: &AdtObjectIdentity,
-    lock: &super::edit_session::AdtObjectLock,
-    failure: AdtObjectDeletionError,
-) -> AdtObjectDeletionError {
-    if release_adt_object_lock(sap, &identity.object_uri, lock)
-        .await
-        .is_err()
-    {
-        AdtObjectDeletionError::AbandonedLock(Box::new(failure))
-    } else {
-        failure
-    }
 }
 
 /// Confirms the object can no longer be read.
@@ -787,6 +791,7 @@ mod tests {
                 url: "https://sap.example/x".to_owned(),
                 message: "DDL source ZSAMPLE_CHILD could not be deleted".to_owned(),
             },
+            refusal: None,
         };
 
         let hint = refused(vec!["ZSAMPLE_PARENT".to_owned()]).hint().unwrap();

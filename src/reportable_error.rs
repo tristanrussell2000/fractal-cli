@@ -2,24 +2,22 @@
 //!
 //! This is the whole of what the CLI boundary consumes: a stable machine code,
 //! a message, an optional HTTP status, optional advice, and an optional
-//! runnable command. Errors are not otherwise inspected — exactly one site in
-//! the crate matches an error's structure to change behavior, and it does so
-//! on a concrete type — so a trait is a truer description of the boundary than
-//! an enum that has to name every error family.
+//! runnable command. Errors are otherwise inspected in two places only: one
+//! site matches a concrete type to change behaviour, and the boundary walks the
+//! source chain for a lost SAP session, which outranks whatever step it broke.
+//! So a trait is a truer description of the boundary than an enum that has to
+//! name every error family.
 //!
 //! It lives in the library because the library legitimately authors remedial
 //! advice: the code that knows which operation failed at which stage is the
 //! only code that knows the remedy.
 
-use std::fmt::{Debug, Display};
-
 use crate::sap::client::SapClientError;
 
 /// An error that can render itself as Fractal's structured error output.
 ///
-/// `Debug` is a supertrait because tests `.unwrap()` on `Result`s carrying
-/// these errors, and `Display` because it is the message.
-pub trait ReportableError: Display + Debug {
+/// `Display` is the message, and `Error` gives the boundary the source chain.
+pub trait ReportableError: std::error::Error {
     /// The stable machine-readable code. This is an agent-facing contract:
     /// changing one is a breaking change.
     fn code(&self) -> &'static str;

@@ -30,8 +30,8 @@ use super::{
     adt_version::AdtVersion,
     client::{SapClient, SapClientError},
     edit_session::{
-        AdtEditSessionError, AdtObjectLock, TRANSPORT_REFUSED, acquire_adt_object_lock,
-        release_adt_object_lock, stateful_session_headers,
+        AdtEditSessionError, AdtObjectLock, LockedWorkError, TRANSPORT_REFUSED, lock_left_hint,
+        stateful_session_headers, with_object_lock,
     },
     editable_source::{
         AdtEditTargetValidationError, EditableAdtSourceTargetError, canonicalize_transport_request,
@@ -253,6 +253,13 @@ pub enum MetadataObjectWriteError {
         #[source]
         source: SapClientError,
     },
+    /// The document could not be read under the lock, before any write.
+    #[error("could not read {name} under its lock: {source}")]
+    LockedRead {
+        name: String,
+        #[source]
+        source: SapClientError,
+    },
     /// The write failed and its lock could not be released. Wraps the cause, so
     /// the reported code, status, and message are unchanged; only the hint
     /// gains the stuck lock, because that changes the caller's next move.
@@ -276,6 +283,7 @@ impl ReportableError for MetadataObjectWriteError {
             Self::DescriptionMissing(_) => "edit_xml_description_missing",
             Self::MessageClassUnreadable(_) => "edit_xml_message_class_unreadable",
             Self::Read { .. } => "edit_xml_verification_failed",
+            Self::LockedRead { .. } => "edit_xml_locked_read_failed",
         }
     }
 
@@ -286,7 +294,9 @@ impl ReportableError for MetadataObjectWriteError {
             Self::Write { source: error, .. }
             | Self::DescriptionMissing(error)
             | Self::MessageClassUnreadable(error) => sap_http_status(Some(error)),
-            Self::Read { source, .. } => sap_http_status(Some(source)),
+            Self::Read { source, .. } | Self::LockedRead { source, .. } => {
+                sap_http_status(Some(source))
+            }
             _ => None,
         }
     }
@@ -296,10 +306,7 @@ impl ReportableError for MetadataObjectWriteError {
             Self::PackageNotAllowed(error) => return error.hint(),
             Self::StagedByAnother(error) => return error.hint(),
             Self::Stale(error) => return error.hint(),
-            Self::AbandonedLock(primary) => format!(
-                "{} Releasing its lock also failed, so the object is still locked: clear the lock before retrying, or the next attempt will fail on the lock rather than the original cause.",
-                primary.hint().unwrap_or_default()
-            ),
+            Self::AbandonedLock(primary) => lock_left_hint(primary.hint()),
             Self::Validation(error) => return error.hint(),
             Self::BlankDocument => {
                 "Pass the object's complete XML document; this replaces it rather than patching it."
@@ -326,6 +333,10 @@ impl ReportableError for MetadataObjectWriteError {
                 "The write may have been applied. Read the object before writing again, so a retry does not overwrite a change that landed."
                     .to_owned()
             }
+            Self::LockedRead { source, .. } => format!(
+                "The object was not changed. {}",
+                source.hint().unwrap_or_default()
+            ),
         })
     }
 
@@ -457,24 +468,13 @@ pub fn metadata_object_identity(
     })
 }
 
-/// Releases a lock after a failure, wrapping the cause when the lock sticks.
-///
-/// The failure that stopped the operation stays the reported cause; only the
-/// hint gains the stuck lock, because that changes what the caller has to do
-/// next.
-async fn abandon_lock_if_stuck(
-    sap: &mut SapClient,
-    identity: &AdtObjectIdentity,
-    lock: &AdtObjectLock,
-    primary: MetadataObjectWriteError,
-) -> MetadataObjectWriteError {
-    if release_adt_object_lock(sap, &identity.object_uri, lock)
-        .await
-        .is_err()
-    {
-        MetadataObjectWriteError::AbandonedLock(Box::new(primary))
-    } else {
-        primary
+impl MetadataObjectWriteError {
+    fn abandoned_if(self, still_locked: bool) -> Self {
+        if still_locked {
+            Self::AbandonedLock(Box::new(self))
+        } else {
+            self
+        }
     }
 }
 
@@ -673,44 +673,46 @@ pub async fn write_metadata_object(
     )
     .await?;
 
-    let lock = acquire_adt_object_lock(sap, &identity.object_uri, transport.as_deref())
-        .await
-        .map_err(MetadataObjectWriteError::Session)?;
-
-    // Read the document under the lock, not before it. A hash checked against
-    // an unlocked read proves nothing: the document could change between that
-    // read and the lock, which is the exact race this guard exists to close.
-    let before = match read_metadata_object(sap, &identity, AdtVersion::Inactive).await {
-        Ok(before) => before,
-        Err(primary) => return Err(abandon_lock_if_stuck(sap, &identity, &lock, primary).await),
+    let locked = with_object_lock(
+        sap,
+        &identity.object_uri,
+        transport.as_deref(),
+        async |sap, lock| {
+            // Read the document under the lock, not before it. A hash checked
+            // against an unlocked read proves nothing: the document could
+            // change between that read and the lock, which is the exact race
+            // this guard exists to close.
+            let before = read_metadata_object(sap, &identity, AdtVersion::Inactive)
+                .await
+                .map_err(|error| match error {
+                    MetadataObjectWriteError::Read { name, source } => {
+                        MetadataObjectWriteError::LockedRead { name, source }
+                    }
+                    other => other,
+                })?;
+            // Hashed with `atom:link` removed, the same as `object xml` reports
+            // and the journal records. The raw document's link etags change
+            // whenever pending work is staged or discarded, which would make
+            // the guard refuse writes over edits nobody made.
+            verify_expected_sha256(expected_sha256, &strip_navigation_links(&before))?;
+            write_locked_xml(sap, &identity, object_type, lock, xml).await?;
+            Ok::<_, MetadataObjectWriteError>(before)
+        },
+    )
+    .await;
+    let (before, still_locked) = match locked {
+        Ok(released) => (released.value, released.still_locked),
+        Err(LockedWorkError::Lock(error)) => return Err(MetadataObjectWriteError::Session(error)),
+        Err(LockedWorkError::Work {
+            error,
+            still_locked,
+        }) => return Err(error.abandoned_if(still_locked)),
     };
-    // Hashed with `atom:link` removed, the same as `object xml` reports and
-    // the journal records. The raw document's link etags change whenever
-    // pending work is staged or discarded, which would make the guard refuse
-    // writes over edits nobody made.
-    if let Err(stale) = verify_expected_sha256(expected_sha256, &strip_navigation_links(&before)) {
-        // Nothing has been written, so the only cleanup is the lock.
-        return Err(abandon_lock_if_stuck(sap, &identity, &lock, stale.into()).await);
-    }
-
-    let written = write_locked_xml(sap, &identity, object_type, &lock, xml).await;
-    // The object still exists either way, so its lock always has to come off.
-    let released = release_adt_object_lock(sap, &identity.object_uri, &lock).await;
-    if let Err(primary) = written {
-        // A cleanup failure must not replace the write failure that caused it,
-        // but whether the lock survived is state the caller needs: the next
-        // attempt would otherwise fail on the lock rather than on the original
-        // cause, with nothing having said so.
-        return Err(if released.is_err() {
-            MetadataObjectWriteError::AbandonedLock(Box::new(primary))
-        } else {
-            primary
-        });
-    }
-    let still_locked = released.is_err();
 
     // The write landed in the inactive layer, so that is the layer to confirm.
-    let stored_xml = read_metadata_object(sap, &identity, AdtVersion::Inactive).await?;
+    let stored_xml = read_metadata_object(sap, &identity, AdtVersion::Inactive)
+        .await
+        .map_err(|error| error.abandoned_if(still_locked))?;
     Ok(MetadataObjectWriteResult {
         changed: stored_xml != before,
         identity,

@@ -60,6 +60,7 @@ async fn mount_csrf_session(server: &MockServer) {
                 .insert_header("x-csrf-token", "delete-csrf")
                 .insert_header("set-cookie", "SAP_SESSIONID=delete-test; Path=/"),
         )
+        .up_to_n_times(1)
         .mount(server)
         .await;
 }
@@ -102,6 +103,7 @@ async fn mount_lock(server: &MockServer) {
             "<lockResult><LOCK_HANDLE>{LOCK_HANDLE}</LOCK_HANDLE></lockResult>"
         )))
         .expect(1)
+        .up_to_n_times(1)
         .mount(server)
         .await;
 }
@@ -226,6 +228,12 @@ async fn a_delete_that_leaves_the_object_readable_is_not_success() {
         .and(path(OBJECT_PATH))
         .respond_with(ResponseTemplate::new(200))
         .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(OBJECT_PATH))
+        .and(query_param("_action", "UNLOCK"))
+        .respond_with(ResponseTemplate::new(200))
         .mount(&server)
         .await;
     // SAP said 200 but the object is still there.
@@ -729,6 +737,7 @@ async fn a_journalled_class_delete_keeps_every_include() {
             "<lockResult><LOCK_HANDLE>{LOCK_HANDLE}</LOCK_HANDLE></lockResult>"
         )))
         .expect(1)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))

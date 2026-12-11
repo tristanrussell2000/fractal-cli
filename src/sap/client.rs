@@ -1,4 +1,11 @@
-use std::{fmt::Write as _, sync::Arc, time::Duration};
+use std::{
+    fmt::Write as _,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use reqwest::{
     Client, RequestBuilder, Response, StatusCode, Url,
@@ -13,7 +20,15 @@ use crate::reportable_error::{ReportableError, sap_http_status};
 use crate::{config::Profile, suggested_command};
 
 const DISCOVERY_PATH: &str = "/sap/bc/adt/core/discovery";
+const LOGOFF_PATH: &str = "/sap/public/bc/icf/logoff";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const LOGOFF_TIMEOUT: Duration = Duration::from_secs(5);
+const STATEFUL_HEADER: &str = "X-sap-adt-sessiontype";
+const SESSION_LOST_MARKER: &str = "Session not found";
+/// The message of every [`SapHttpErrorKind::SessionLost`], and how a wrapper
+/// that only kept the text is still recognised.
+pub const SESSION_LOST_MESSAGE: &str =
+    "SAP no longer has the stateful session this command was using (Session not found)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum SapHttpErrorKind {
@@ -21,8 +36,14 @@ pub enum SapHttpErrorKind {
     Forbidden,
     NotFound,
     ServerError,
+    /// SAP answered 400 "Session not found": the stateful session, and any lock
+    /// taken in it, is out of this client's reach.
+    SessionLost,
     Other,
 }
+
+/// Advice for a lost stateful session, wherever it surfaces.
+pub const SESSION_LOST_HINT: &str = "SAP dropped this command's stateful session part-way, so the step named failed and later steps did not run. A lock the session held stays until SAP times the session out (30 minutes by default); until then a retry is refused as \"currently editing\". Re-read the object before retrying.";
 
 impl SapHttpErrorKind {
     #[must_use]
@@ -32,6 +53,7 @@ impl SapHttpErrorKind {
             Self::Forbidden => "forbidden",
             Self::NotFound => "not_found",
             Self::ServerError => "server_error",
+            Self::SessionLost => "sap_session_lost",
             Self::Other => "http_error",
         }
     }
@@ -51,6 +73,7 @@ impl SapHttpErrorKind {
             Self::ServerError => {
                 "SAP reported a server-side failure; inspect the SAP message and retry if appropriate."
             }
+            Self::SessionLost => SESSION_LOST_HINT,
             Self::Other => "Inspect the SAP message and HTTP status for the cause.",
         }
     }
@@ -173,7 +196,7 @@ pub struct TextResponse {
 }
 
 pub struct SapClient {
-    http: Client,
+    session: Arc<Session>,
     base_url: Url,
     client_id: String,
     username: String,
@@ -183,14 +206,96 @@ pub struct SapClient {
     insecure_tls: bool,
 }
 
-/// A fresh HTTP client, and so a fresh cookie jar and a fresh SAP session.
-fn build_http(insecure_tls: bool) -> Result<Client, SapClientError> {
-    Client::builder()
-        .cookie_provider(Arc::new(Jar::default()))
-        .danger_accept_invalid_certs(insecure_tls)
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(SapClientError::Build)
+/// One cookie jar, and so one SAP session.
+///
+/// SAP keeps a session only once a request asks for it to be stateful, and then
+/// keeps it, with every lock taken in it, until it is logged off or times out.
+struct Session {
+    http: Client,
+    logoff_url: Url,
+    username: String,
+    password: String,
+    stateful: AtomicBool,
+}
+
+/// Every session this process opened, so each stateful one can be logged off
+/// before the process ends, however it ends.
+static SESSIONS: Mutex<Vec<Arc<Session>>> = Mutex::new(Vec::new());
+
+impl Session {
+    fn open(
+        insecure_tls: bool,
+        logoff_url: Url,
+        username: &str,
+        password: &str,
+    ) -> Result<Arc<Self>, SapClientError> {
+        let http = Client::builder()
+            .cookie_provider(Arc::new(Jar::default()))
+            .danger_accept_invalid_certs(insecure_tls)
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .map_err(SapClientError::Build)?;
+        let session = Arc::new(Self {
+            http,
+            logoff_url,
+            username: username.to_owned(),
+            password: password.to_owned(),
+            stateful: AtomicBool::new(false),
+        });
+        SESSIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Arc::clone(&session));
+        Ok(session)
+    }
+
+    fn note(&self, headers: HeaderMap) -> HeaderMap {
+        if headers
+            .get(STATEFUL_HEADER)
+            .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"stateful"))
+        {
+            self.stateful.store(true, Ordering::Relaxed);
+        }
+        headers
+    }
+
+    /// Logs the session off when it was made stateful, which also releases
+    /// every lock held in it. True when there was nothing to end or SAP
+    /// confirmed the logoff.
+    ///
+    /// A session whose logoff failed stays marked stateful, so
+    /// [`end_open_sessions`] tries it again at exit: it is the one most likely
+    /// to still hold a lock.
+    async fn log_off(&self) -> bool {
+        if !self.stateful.swap(false, Ordering::Relaxed) {
+            return true;
+        }
+        let ended = self
+            .http
+            .get(self.logoff_url.clone())
+            .basic_auth(&self.username, Some(&self.password))
+            .timeout(LOGOFF_TIMEOUT)
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success());
+        if !ended {
+            self.stateful.store(true, Ordering::Relaxed);
+        }
+        ended
+    }
+}
+
+/// Logs off every stateful session this process still has open.
+///
+/// For the end of a command, normal or interrupted: a session left open keeps
+/// its locks until SAP times it out.
+pub async fn end_open_sessions() {
+    let sessions = std::mem::take(
+        &mut *SESSIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    futures::future::join_all(sessions.iter().map(|session| session.log_off())).await;
 }
 
 impl SapClient {
@@ -207,8 +312,23 @@ impl SapClient {
                 source,
             }
         })?;
+        let mut logoff_url =
+            base_url
+                .join(LOGOFF_PATH)
+                .map_err(|source| SapClientError::InvalidUrl {
+                    url: profile.base_url.clone(),
+                    source,
+                })?;
+        logoff_url
+            .query_pairs_mut()
+            .append_pair("sap-client", &profile.client);
         Ok(Self {
-            http: build_http(profile.insecure_tls)?,
+            session: Session::open(
+                profile.insecure_tls,
+                logoff_url,
+                &profile.username,
+                &password,
+            )?,
             base_url,
             client_id: profile.client.clone(),
             username: profile.username.clone(),
@@ -254,22 +374,31 @@ impl SapClient {
         error
     }
 
-    /// Abandons the SAP session and opens a new one.
+    /// Logs the SAP session off and opens a new one. True when SAP confirmed
+    /// the logoff, or the session was never made stateful.
     ///
     /// Stronger than [`Self::refresh_csrf`], which keeps the session cookie and
-    /// so stays in the same SAP session. Some ADT state is per-session and
-    /// cannot be cleared any other way: a class created in one session is not
-    /// runnable through the console endpoint in that same session, while a new
-    /// one runs it immediately.
+    /// so stays in the same SAP session. Logging off releases every lock the
+    /// session held. Some ADT state is per-session and cannot be cleared any
+    /// other way: a class created in one session is not runnable through the
+    /// console endpoint in that same session, while a new one runs it
+    /// immediately.
     ///
     /// # Errors
     ///
     /// Returns [`SapClientError`] when the client cannot be rebuilt or the new
     /// session's handshake fails.
-    pub async fn restart_session(&mut self) -> Result<(), SapClientError> {
-        self.http = build_http(self.insecure_tls)?;
+    pub async fn restart_session(&mut self) -> Result<bool, SapClientError> {
+        let logged_off = self.session.log_off().await;
+        self.session = Session::open(
+            self.insecure_tls,
+            self.session.logoff_url.clone(),
+            &self.username,
+            &self.password,
+        )?;
         self.csrf_token = None;
-        self.ensure_csrf().await
+        self.ensure_csrf().await?;
+        Ok(logged_off)
     }
 
     /// Fetches a text response from a SAP path.
@@ -377,9 +506,10 @@ impl SapClient {
         self.ensure_csrf().await?;
         let url = self.request_url(path, query)?;
         let request = self
+            .session
             .http
             .put(url.clone())
-            .headers(headers)
+            .headers(self.session.note(headers))
             .basic_auth(&self.username, Some(&self.password))
             .body(body.to_owned());
         let response = self
@@ -417,9 +547,10 @@ impl SapClient {
         self.ensure_csrf().await?;
         let url = self.request_url(path, query)?;
         let request = self
+            .session
             .http
             .delete(url.clone())
-            .headers(headers)
+            .headers(self.session.note(headers))
             .basic_auth(&self.username, Some(&self.password));
         let response = self
             .apply_session_headers(request, true)
@@ -511,9 +642,10 @@ impl SapClient {
         self.ensure_csrf().await?;
         let url = self.request_url(path, query)?;
         let mut request = self
+            .session
             .http
             .post(url.clone())
-            .headers(headers)
+            .headers(self.session.note(headers))
             .basic_auth(&self.username, Some(&self.password));
         if let Some(timeout) = timeout {
             // Overrides the client's timeout for this request only.
@@ -580,9 +712,10 @@ impl SapClient {
     ) -> Result<String, SapClientError> {
         let url = self.request_url(path, query)?;
         let mut request = self
+            .session
             .http
             .post(url.clone())
-            .headers(headers)
+            .headers(self.session.note(headers))
             .basic_auth(&self.username, Some(&self.password));
         if let Some(body) = body {
             request = request.body(body.to_owned());
@@ -657,9 +790,10 @@ impl SapClient {
     ) -> Result<(Url, Response), SapClientError> {
         let url = self.request_url(path, query)?;
         let request = self
+            .session
             .http
             .get(url.clone())
-            .headers(headers)
+            .headers(self.session.note(headers))
             .basic_auth(&self.username, Some(&self.password));
         let response = self
             .apply_session_headers(request, false)
@@ -685,9 +819,10 @@ impl SapClient {
     ) -> Result<(Url, Response), SapClientError> {
         let url = self.request_url(path, query)?;
         let request = self
+            .session
             .http
             .get(url.clone())
-            .headers(headers)
+            .headers(self.session.note(headers))
             .basic_auth(&self.username, Some(&self.password));
         let response = self
             .apply_session_headers(request, false)
@@ -761,11 +896,22 @@ fn name_password_source(message: &mut String, source: &PasswordSource) {
 
 async fn http_error(url: Url, response: Response) -> SapClientError {
     let status = response.status();
-    let message = response
-        .text()
-        .await
-        .ok()
-        .and_then(|body| extract_sap_message(&body))
+    let body = response.text().await.ok();
+    if status == StatusCode::BAD_REQUEST
+        && body
+            .as_deref()
+            .is_some_and(|body| body.contains(SESSION_LOST_MARKER))
+    {
+        return SapClientError::Http {
+            kind: SapHttpErrorKind::SessionLost,
+            status,
+            url: url.to_string(),
+            message: SESSION_LOST_MESSAGE.to_owned(),
+        };
+    }
+    let message = body
+        .as_deref()
+        .and_then(extract_sap_message)
         .unwrap_or_else(|| {
             status
                 .canonical_reason()
@@ -845,8 +991,49 @@ fn decode_xml_entities(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use reqwest::StatusCode;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
 
-    use super::{SapHttpErrorKind, classify_http_status, decode_xml_entities, extract_sap_message};
+    use super::{
+        HeaderMap, HeaderValue, Ordering, STATEFUL_HEADER, SapHttpErrorKind, Session, Url,
+        classify_http_status, decode_xml_entities, extract_sap_message,
+    };
+
+    async fn stateful_session(server: &MockServer, logoff_status: u16) -> std::sync::Arc<Session> {
+        Mock::given(method("GET"))
+            .and(path("/sap/public/bc/icf/logoff"))
+            .respond_with(ResponseTemplate::new(logoff_status))
+            .mount(server)
+            .await;
+        let logoff_url = Url::parse(&format!("{}/sap/public/bc/icf/logoff", server.uri())).unwrap();
+        let session = Session::open(false, logoff_url, "developer", "password").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(STATEFUL_HEADER, HeaderValue::from_static("stateful"));
+        let _ = session.note(headers);
+        session
+    }
+
+    #[tokio::test]
+    async fn a_failed_logoff_is_left_for_the_exit_to_retry() {
+        let server = MockServer::start().await;
+        let session = stateful_session(&server, 500).await;
+
+        assert!(!session.log_off().await);
+        assert!(session.stateful.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_logoff_is_not_repeated() {
+        let server = MockServer::start().await;
+        let session = stateful_session(&server, 200).await;
+
+        assert!(session.log_off().await);
+        assert!(!session.stateful.load(Ordering::Relaxed));
+        assert!(session.log_off().await);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
 
     #[test]
     fn extracts_sap_message_from_xml() {

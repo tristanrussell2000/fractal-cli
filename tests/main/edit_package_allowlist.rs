@@ -313,6 +313,7 @@ async fn an_unrestricted_profile_never_looks_a_package_up() {
             "<lockResult><LOCK_HANDLE>2026090312000000</LOCK_HANDLE></lockResult>",
         ))
         .expect(1)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
     // Released after the delete too: the lock outlives the object.

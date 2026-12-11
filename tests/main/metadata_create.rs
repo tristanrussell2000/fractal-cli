@@ -408,6 +408,9 @@ async fn a_deleted_metadata_object_must_read_back_as_gone() {
         .mount(&server)
         .await;
     session.mount_lock(&server, None).await;
+    session
+        .mount_unlock(&server, ResponseTemplate::new(200))
+        .await;
     Mock::given(method("DELETE"))
         .and(path("/sap/bc/adt/ddic/dataelements/zsample_de"))
         .respond_with(ResponseTemplate::new(200))

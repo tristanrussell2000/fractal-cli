@@ -9,8 +9,8 @@ use super::{
     class_include::ClassInclude,
     client::{SapClient, SapClientError},
     edit_session::{
-        AdtEditSessionError, AdtObjectLock, acquire_adt_object_lock,
-        read_adt_source_in_stateful_session, release_adt_object_lock, write_adt_source,
+        AdtEditSessionError, AdtObjectLock, LockedWorkError, lock_left_hint,
+        read_adt_source_in_stateful_session, with_object_lock, write_adt_source,
     },
     editable_source::{
         AdtEditTargetValidationError, AdtSourceReadError, AdtSourceReadResult, AdtSourceSnapshot,
@@ -138,6 +138,16 @@ impl AdtInactiveSourceDiscardError {
     }
 }
 
+impl AdtInactiveSourceDiscardError {
+    fn abandoned_if(self, still_locked: bool) -> Self {
+        if still_locked {
+            Self::AbandonedLock(Box::new(self))
+        } else {
+            self
+        }
+    }
+}
+
 impl ReportableError for AdtInactiveSourceDiscardError {
     fn code(&self) -> &'static str {
         match self {
@@ -152,8 +162,10 @@ impl ReportableError for AdtInactiveSourceDiscardError {
             Self::Session(AdtEditSessionError::SourceWriteFailed { .. }) => {
                 "edit_discard_restore_write_failed"
             }
-            Self::Session(AdtEditSessionError::UnlockFailed(_)) => "edit_discard_unlock_failed",
-            Self::Session(error @ AdtEditSessionError::IncludeCreateFailed { .. }) => error.code(),
+            Self::Session(
+                error @ (AdtEditSessionError::UnlockFailed(_)
+                | AdtEditSessionError::IncludeCreateFailed { .. }),
+            ) => error.code(),
             Self::InactiveVersionProbe(_) => "edit_discard_inactive_probe_failed",
             Self::NoInactiveVersion { .. } => "edit_discard_no_inactive_source",
             Self::ActiveSourceRead(_) => "edit_discard_active_read_failed",
@@ -172,10 +184,7 @@ impl ReportableError for AdtInactiveSourceDiscardError {
 
     fn hint(&self) -> Option<String> {
         Some(match self {
-            Self::AbandonedLock(primary) => format!(
-                "{} Releasing its lock also failed, so the object is still locked: clear the lock before retrying, or the next attempt will fail on the lock rather than the original cause.",
-                primary.hint().unwrap_or_default()
-            ),
+            Self::AbandonedLock(primary) => lock_left_hint(primary.hint()),
             Self::ActiveSourceRead(error)
             | Self::InactiveSourceRead(error)
             | Self::RestoredSourceRead(error) => error.hint()?,
@@ -185,10 +194,6 @@ impl ReportableError for AdtInactiveSourceDiscardError {
             }
             Self::Validation(error) => error.hint()?,
             Self::PackageNotAllowed(error) => error.hint()?,
-            Self::Session(AdtEditSessionError::UnlockFailed(_)) => {
-                "The inactive source now contains the previous active source, but it was not activated. Release the lock, inspect the inactive version, and activate it to finish the discard."
-                    .to_owned()
-            }
             Self::Session(error) => error.hint()?,
             Self::InactiveVersionProbe(error) => error.hint()?,
             Self::NoInactiveVersion { .. } => {
@@ -297,25 +302,24 @@ pub async fn discard_inactive_adt_source(
     let identity = target.identity;
     let transport = target.transport;
 
-    let lock = acquire_adt_object_lock(sap, &identity.object_uri, transport.as_deref())
-        .await
-        .map_err(AdtInactiveSourceDiscardError::Session)?;
-    let preparation = prepare_discard_while_locked(sap, &identity, &lock).await;
-    let unlock = release_adt_object_lock(sap, &identity.object_uri, &lock).await;
-
-    let prepared = match preparation {
-        Err(primary) => {
-            // The failure that stopped the discard stays the reported cause,
-            // but a lock that outlived it is state the caller has to act on.
-            return Err(if unlock.is_err() {
-                AdtInactiveSourceDiscardError::AbandonedLock(Box::new(primary))
-            } else {
-                primary
-            });
+    let locked = with_object_lock(
+        sap,
+        &identity.object_uri,
+        transport.as_deref(),
+        async |sap, lock| prepare_discard_while_locked(sap, &identity, lock).await,
+    )
+    .await;
+    let (prepared, still_locked) = match locked {
+        Ok(released) => (released.value, released.still_locked),
+        Err(LockedWorkError::Lock(error)) => {
+            return Err(AdtInactiveSourceDiscardError::Session(error));
         }
-        Ok(prepared) => prepared,
+        Err(LockedWorkError::Work {
+            error,
+            still_locked,
+        }) => return Err(error.abandoned_if(still_locked)),
     };
-    let still_locked = unlock.is_err();
+    let abandoned = |error: AdtInactiveSourceDiscardError| error.abandoned_if(still_locked);
 
     // The transport was already applied by the restore lock/write cycle. Passing
     // it again would acquire a redundant second transport-qualified lock.
@@ -331,24 +335,32 @@ pub async fn discard_inactive_adt_source(
         None,
     )
     .await
-    .map_err(AdtInactiveSourceDiscardError::RestoredSourceActivation)?;
+    .map_err(|error| {
+        abandoned(AdtInactiveSourceDiscardError::RestoredSourceActivation(
+            error,
+        ))
+    })?;
 
     let mut streams = Vec::with_capacity(prepared.len());
     for stream in prepared {
         let Some(active_after) = active_after(&activation, &stream.identity) else {
-            return Err(AdtInactiveSourceDiscardError::RestoredStreamNotPublished {
-                identity: Box::new(stream.identity),
-            });
+            return Err(abandoned(
+                AdtInactiveSourceDiscardError::RestoredStreamNotPublished {
+                    identity: Box::new(stream.identity),
+                },
+            ));
         };
         if !same_except_trailing_whitespace(
             &active_after.source,
             &stream.active_before.snapshot.source,
         ) {
-            return Err(AdtInactiveSourceDiscardError::ActiveSourceChanged {
-                identity: Box::new(stream.identity),
-                before_sha256: stream.active_before.snapshot.sha256,
-                after_sha256: active_after.sha256,
-            });
+            return Err(abandoned(
+                AdtInactiveSourceDiscardError::ActiveSourceChanged {
+                    identity: Box::new(stream.identity),
+                    before_sha256: stream.active_before.snapshot.sha256,
+                    after_sha256: active_after.sha256,
+                },
+            ));
         }
         streams.push(DiscardedStream {
             include: stream.identity.include,

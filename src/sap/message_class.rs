@@ -16,14 +16,14 @@ use super::{
     adt_object_identity::AdtObjectIdentity,
     client::{SapClient, SapClientError},
     edit_session::{
-        AdtEditSessionError, AdtObjectLock, acquire_adt_object_lock, release_adt_object_lock,
-        stateful_session_headers,
+        AdtEditSessionError, AdtObjectLock, LockedWorkError, TRANSPORT_REFUSED, lock_left_hint,
+        stateful_session_headers, with_object_lock,
     },
     editable_source::{AdtEditTargetValidationError, canonicalize_transport_request},
     metadata_object::{MetadataAdtObjectType, metadata_object_identity},
     package_authorization::{PackageAuthorizationError, authorize_known_package},
     table::{QueryOptions, TableError, run_query},
-    transport_check::{TransportRefusal, explain_refusal},
+    transport_check::{TransportRefusal, explain_refusal, is_transport_refusal},
 };
 use crate::config::EditPolicy;
 use crate::reportable_error::{ReportableError, sap_http_status};
@@ -166,12 +166,15 @@ pub enum MessageClassError {
         #[source]
         source: SapClientError,
         refusal: Option<Box<TransportRefusal>>,
+        /// Messages an earlier request of the same write already added.
+        added: Vec<String>,
     },
     #[error("message class {name} changed while it was being written; nothing was written")]
     Changed { name: String },
     #[error("message class {name} does not read back as written: {numbers}")]
     NotApplied { name: String, numbers: String },
-    #[error("{0} The class lock may still be held.")]
+    /// Wraps the cause when the class lock outlived it.
+    #[error(transparent)]
     AbandonedLock(Box<Self>),
 }
 
@@ -197,13 +200,8 @@ impl ReportableError for MessageClassError {
                 "message_long_text_read_failed"
             }
             Self::Lock(error) => error.code(),
-            Self::Write { refusal, .. } => {
-                if refusal.is_some() {
-                    "edit_transport_refused"
-                } else {
-                    "message_class_write_failed"
-                }
-            }
+            Self::Write { source, .. } if is_transport_refusal(source) => TRANSPORT_REFUSED,
+            Self::Write { .. } => "message_class_write_failed",
             Self::Changed { .. } => "message_class_changed",
             Self::NotApplied { .. } => "message_class_write_not_applied",
             Self::AbandonedLock(error) => error.code(),
@@ -247,20 +245,23 @@ impl ReportableError for MessageClassError {
             Self::TransportRequired { .. } => "Pass --transport. Without one SAP writes the messages and records them in no request.".to_owned(),
             Self::LongTextAtRisk { .. } => "Nothing was written. Edit this message in SE91, where its long text can be kept or rewritten.".to_owned(),
             Self::LongTextIncomplete { .. } => "Nothing was written. Retry; if it persists, name fewer messages.".to_owned(),
-            Self::Write { refusal, .. } => {
-                return refusal
-                    .as_ref()
-                    .and_then(|refusal| refusal.hint())
-                    .or_else(|| Some("Nothing was written.".to_owned()));
+            Self::Write { refusal, added, .. } => {
+                let landed = if added.is_empty() {
+                    "Nothing was written.".to_owned()
+                } else {
+                    format!(
+                        "Messages {} were added; the changes to existing messages were not written.",
+                        added.join(", ")
+                    )
+                };
+                match refusal.as_ref().and_then(|refusal| refusal.hint()) {
+                    Some(hint) => format!("{landed} {hint}"),
+                    None => landed,
+                }
             }
             Self::Changed { .. } => "Someone changed these messages at the same moment. Read the class and retry.".to_owned(),
             Self::NotApplied { .. } => "SAP answered success. Read the class with `fractal message list` and compare; a message held in another user's request is one known cause.".to_owned(),
-            Self::AbandonedLock(error) => {
-                return Some(format!(
-                    "{} The class lock may remain: it lapses with the session, or clear it in SM12.",
-                    error.hint().unwrap_or_default()
-                ));
-            }
+            Self::AbandonedLock(error) => lock_left_hint(error.hint()),
         })
     }
 
@@ -304,6 +305,9 @@ pub struct MessageSetResult {
     pub updated: Vec<String>,
     pub unchanged: Vec<String>,
     pub messages: Vec<Message>,
+    /// The messages were written, but the class lock could not be released.
+    #[serde(skip)]
+    pub still_locked: bool,
 }
 
 /// Reads a class's messages and whether each has a long text.
@@ -372,14 +376,27 @@ pub async fn set_messages(
         return Ok(result(&before, transport, plan));
     }
 
-    let lock = acquire_adt_object_lock(sap, &identity.object_uri, transport.as_deref()).await?;
-    let written = write_under_lock(sap, &identity, &lock, changes, &plan).await;
-    let released = release_adt_object_lock(sap, &identity.object_uri, &lock).await;
-    match (written, released) {
-        (Ok(()), Ok(())) => Ok(result(&before, transport, plan)),
-        (Ok(()), Err(error)) => Err(error.into()),
-        (Err(error), Ok(())) => Err(error),
-        (Err(error), Err(_)) => Err(MessageClassError::AbandonedLock(Box::new(error))),
+    match with_object_lock(
+        sap,
+        &identity.object_uri,
+        transport.as_deref(),
+        async |sap, lock| write_under_lock(sap, &identity, lock, changes, &plan).await,
+    )
+    .await
+    {
+        Ok(released) => Ok(MessageSetResult {
+            still_locked: released.still_locked,
+            ..result(&before, transport, plan)
+        }),
+        Err(LockedWorkError::Lock(error)) => Err(error.into()),
+        Err(LockedWorkError::Work {
+            error,
+            still_locked: false,
+        }) => Err(error),
+        Err(LockedWorkError::Work {
+            error,
+            still_locked: true,
+        }) => Err(MessageClassError::AbandonedLock(Box::new(error))),
     }
 }
 
@@ -410,7 +427,21 @@ async fn write_under_lock(
             &plan.updates,
             Some(lock.handle()),
         )
-        .await?;
+        .await
+        .map_err(|error| match error {
+            MessageClassError::Write {
+                name,
+                source,
+                refusal,
+                ..
+            } => MessageClassError::Write {
+                name,
+                source,
+                refusal,
+                added: plan.creates.iter().map(|m| m.number.clone()).collect(),
+            },
+            other => other,
+        })?;
     }
     // Read on the server that wrote: the T100 buffer of another lags.
     let after = read_document(sap, identity, true).await?;
@@ -458,6 +489,7 @@ async fn put_messages(
         name: document.name.clone(),
         source,
         refusal,
+        added: Vec::new(),
     })
 }
 
@@ -509,6 +541,7 @@ fn result(
         updated: plan.updates.iter().map(|m| m.number.clone()).collect(),
         unchanged: plan.unchanged,
         messages: plan.creates.into_iter().chain(plan.updates).collect(),
+        still_locked: false,
     }
 }
 

@@ -189,6 +189,7 @@ async fn a_package_with_contents_is_refused_before_it_is_locked() {
         .lock_request(None)
         .respond_with(ResponseTemplate::new(200))
         .expect(0)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
 

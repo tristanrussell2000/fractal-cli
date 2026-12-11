@@ -386,7 +386,7 @@ async fn a_failed_write_whose_lock_also_stuck_says_the_object_is_still_locked() 
         hint.contains("still locked"),
         "hint did not mention the lock: {hint}"
     );
-    assert!(hint.contains("clear the lock"));
+    assert!(hint.contains("SM12"));
     server.verify().await;
 }
 
@@ -711,6 +711,7 @@ async fn a_write_over_another_users_staged_edit_is_refused_before_the_lock() {
         .lock_request(None)
         .respond_with(ResponseTemplate::new(200))
         .expect(0)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
     Mock::given(method("PUT"))

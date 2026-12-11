@@ -74,6 +74,7 @@ impl AdtEditSession {
                     .insert_header("set-cookie", format!("{}; Path=/", self.session_cookie)),
             )
             .expect(1)
+            .up_to_n_times(1)
             .mount(server)
             .await;
     }
@@ -83,6 +84,7 @@ impl AdtEditSession {
         self.lock_request(transport)
             .respond_with(ResponseTemplate::new(200).set_body_string(self.lock_result_body()))
             .expect(1)
+            .up_to_n_times(1)
             .mount(server)
             .await;
     }
@@ -97,6 +99,7 @@ impl AdtEditSession {
         self.lock_request(transport)
             .respond_with(response)
             .expect(1)
+            .up_to_n_times(1)
             .mount(server)
             .await;
     }
@@ -159,6 +162,7 @@ impl AdtEditSession {
                 r#"<?xml version="1.0" encoding="utf-8"?><abapsource:objectData xmlns:abapsource="urn:s" xmlns:adtcore="http://www.sap.com/adt/core" adtcore:name="ZSAMPLE" adtcore:version="active" adtcore:changedBy="{}"/>"#,
                 "SOMEONE"
             )))
+            .up_to_n_times(1)
             .mount(server)
             .await;
     }

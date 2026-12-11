@@ -63,6 +63,18 @@ impl AdtEditSessionError {
         }
     }
 
+    /// Whether SAP may hold a lock this client has no handle for: the lock
+    /// request never got its answer, or the answer named no handle.
+    const fn lock_may_be_held(&self) -> bool {
+        matches!(
+            self,
+            Self::LockFailed {
+                source: SapClientError::Network { .. },
+                ..
+            } | Self::LockHandleMissing { .. }
+        )
+    }
+
     /// Whether SAP refused this over the transport named, or the lack of one.
     #[must_use]
     pub fn is_transport_refusal(&self) -> bool {
@@ -126,10 +138,7 @@ impl ReportableError for AdtEditSessionError {
                 .and_then(|refusal| refusal.hint())
                 .or_else(|| transport_failure_hint(transport.as_deref(), source))
                 .or_else(|| source.hint())?,
-            Self::UnlockFailed(_) => {
-                "The source operation may have succeeded, but the SAP lock may remain; close or unlock the object before retrying."
-                    .to_owned()
-            }
+            Self::UnlockFailed(_) => lock_left_hint(None),
         })
     }
 
@@ -163,7 +172,35 @@ impl AdtObjectLock {
     }
 }
 
-/// Locks an object for editing.
+/// The advice an error adds when its lock outlived it, whichever operation.
+#[must_use]
+pub fn lock_left_hint(cause: Option<String>) -> String {
+    let lock = "Releasing its lock failed, and so did logging the SAP session off, so the object is still locked until SAP times the session out (30 minutes by default) or the lock is cleared in SM12; a retry before then fails on the lock rather than the original cause.";
+    cause.map_or_else(|| lock.to_owned(), |cause| format!("{cause} {lock}"))
+}
+
+/// What came back from work done under [`with_object_lock`].
+pub(super) struct Released<T> {
+    pub(super) value: T,
+    /// SAP still holds the lock: neither the unlock nor a logoff released it.
+    pub(super) still_locked: bool,
+}
+
+/// Why work under [`with_object_lock`] did not complete.
+pub(super) enum LockedWorkError<E> {
+    /// The lock was not taken, so the work never ran.
+    Lock(AdtEditSessionError),
+    /// The work failed. The lock was released unless `still_locked`.
+    Work { error: E, still_locked: bool },
+}
+
+/// Locks an object, runs `work` under the lock, and releases it whatever the
+/// work returned.
+///
+/// The only way an operation in this crate holds an object lock. A lock request
+/// whose answer was lost, and an unlock SAP refuses, both end in a logoff,
+/// because a logoff releases every lock of the session; whether the lock really
+/// went is then checked from the new session rather than assumed.
 ///
 /// **The transport is not named on the lock**, only recorded for the write to
 /// repeat as `corrNr`. This is what Eclipse does, and it is the difference
@@ -173,16 +210,102 @@ impl AdtObjectLock {
 /// components locked in different tasks" when a colleague — or you, earlier —
 /// put another method in a task under a different request. The write still
 /// names the transport, so the change is still recorded against it.
-pub(super) async fn acquire_adt_object_lock(
+pub(super) async fn with_object_lock<T, E>(
     sap: &mut SapClient,
     object_uri: &str,
     transport: Option<&str>,
-) -> Result<AdtObjectLock, AdtEditSessionError> {
-    let response = match request_adt_object_lock(sap, object_uri, None).await {
-        Ok(response) => response,
-        Err(source) => return Err(lock_failed(sap, object_uri, transport, source).await),
+    work: impl AsyncFnOnce(&mut SapClient, &AdtObjectLock) -> Result<T, E>,
+) -> Result<Released<T>, LockedWorkError<E>> {
+    let lock = lock_object(sap, object_uri, transport, None)
+        .await
+        .map_err(LockedWorkError::Lock)?;
+    let outcome = work(sap, &lock).await;
+    let still_locked = release_or_log_off(sap, object_uri, &lock).await.is_err();
+    match outcome {
+        Ok(value) => Ok(Released {
+            value,
+            still_locked,
+        }),
+        Err(error) => Err(LockedWorkError::Work {
+            error,
+            still_locked,
+        }),
+    }
+}
+
+/// Releases a lock. When SAP refuses, logs the session off and checks from a
+/// new session that the lock went with it; the unlock's error is returned only
+/// when it did not.
+pub(super) async fn release_or_log_off(
+    sap: &mut SapClient,
+    object_uri: &str,
+    lock: &AdtObjectLock,
+) -> Result<(), AdtEditSessionError> {
+    let Err(error) = release_adt_object_lock(sap, object_uri, lock).await else {
+        return Ok(());
     };
-    into_lock(&response, transport)
+    let Ok(logged_off) = sap.restart_session().await else {
+        return Err(error);
+    };
+    // Whether the new session can take the lock, releasing it again if so.
+    let free = match request_adt_object_lock(sap, object_uri, None).await {
+        Ok(response) => {
+            let released = match into_lock(&response, None) {
+                Ok(lock) => release_adt_object_lock(sap, object_uri, &lock)
+                    .await
+                    .is_ok(),
+                Err(_) => false,
+            };
+            if !released {
+                let _ = sap.restart_session().await;
+            }
+            Some(true)
+        }
+        // Of an object that no longer exists, SAP answers a lock with 404 and
+        // says nothing about the name, so the logoff's answer has to stand.
+        Err(error) if error.is_not_found() => None,
+        Err(_) => Some(false),
+    };
+    if free.unwrap_or(logged_off) {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+/// Sends the lock request; `named` is the transport named on the lock itself.
+///
+/// When SAP may have granted the lock without this client learning its handle
+/// — the answer timed out, was cut off, or had no handle — the session is
+/// logged off, which releases whatever it was granted.
+async fn lock_object(
+    sap: &mut SapClient,
+    object_uri: &str,
+    transport: Option<&str>,
+    named: Option<&str>,
+) -> Result<AdtObjectLock, AdtEditSessionError> {
+    let result = match request_adt_object_lock(sap, object_uri, named).await {
+        Ok(response) => into_lock(&response, transport),
+        Err(source) => Err(AdtEditSessionError::LockFailed {
+            refusal: explain_refusal(
+                sap,
+                object_uri,
+                transport,
+                &source,
+                stateful_session_headers(),
+            )
+            .await,
+            transport: transport.map(str::to_owned),
+            source,
+        }),
+    };
+    if result
+        .as_ref()
+        .is_err_and(AdtEditSessionError::lock_may_be_held)
+    {
+        let _ = sap.restart_session().await;
+    }
+    result
 }
 
 fn into_lock(
@@ -199,7 +322,7 @@ fn into_lock(
     })
 }
 
-pub(super) async fn release_adt_object_lock(
+async fn release_adt_object_lock(
     sap: &mut SapClient,
     object_uri: &str,
     lock: &AdtObjectLock,
@@ -225,12 +348,8 @@ pub(super) async fn attach_adt_object_to_transport(
     object_uri: &str,
     transport: &str,
 ) -> Result<(), AdtEditSessionError> {
-    let response = match request_adt_object_lock(sap, object_uri, Some(transport)).await {
-        Ok(response) => response,
-        Err(source) => return Err(lock_failed(sap, object_uri, Some(transport), source).await),
-    };
-    let lock = into_lock(&response, Some(transport))?;
-    release_adt_object_lock(sap, object_uri, &lock).await
+    let lock = lock_object(sap, object_uri, Some(transport), Some(transport)).await?;
+    release_or_log_off(sap, object_uri, &lock).await
 }
 
 pub(super) async fn write_adt_source(
@@ -265,26 +384,6 @@ pub(super) async fn write_adt_source(
             transport: lock.transport.clone(),
             source,
         }),
-    }
-}
-
-async fn lock_failed(
-    sap: &mut SapClient,
-    object_uri: &str,
-    transport: Option<&str>,
-    source: SapClientError,
-) -> AdtEditSessionError {
-    AdtEditSessionError::LockFailed {
-        refusal: explain_refusal(
-            sap,
-            object_uri,
-            transport,
-            &source,
-            stateful_session_headers(),
-        )
-        .await,
-        transport: transport.map(str::to_owned),
-        source,
     }
 }
 

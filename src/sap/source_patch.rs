@@ -10,7 +10,7 @@ use super::{
     adt_version::AdtVersion,
     class_include::ClassInclude,
     client::{SapClient, SapClientError},
-    edit_session::AdtEditSessionError,
+    edit_session::{AdtEditSessionError, lock_left_hint},
     editable_source::{AdtSourceSnapshot, validate_adt_include_edit_target},
     inactive_source_save::{
         InactiveSourceSaveError, PlannedInactiveSourceChange, TargetSource,
@@ -148,10 +148,7 @@ impl ReportableError for AdtSourcePatchError {
         Some(match self {
             // The cause keeps its own advice; the stuck lock is appended,
             // because clearing it has to happen before any retry.
-            Self::AbandonedLock(primary) => format!(
-                "{} Releasing its lock also failed, so the object is still locked: clear the lock before retrying, or the next attempt will fail on the lock rather than the original cause.",
-                primary.hint().unwrap_or_default()
-            ),
+            Self::AbandonedLock(primary) => lock_left_hint(primary.hint()),
             Self::Validation(error) => error.hint()?,
             Self::PackageNotAllowed(error) => error.hint()?,
             Self::Session(error) => error.hint()?,

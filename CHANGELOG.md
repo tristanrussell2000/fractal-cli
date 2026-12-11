@@ -17,6 +17,26 @@
 
 ### Fixed
 
+- **Fractal logs off every SAP session it made stateful** when a command ends, including on Ctrl-C
+  (exit code 130). An ADT lock lives as long as its session, and each locking command used to leave
+  its session, and any lock a failure stranded in it, open for SAP's session timeout (30 minutes by
+  default). When SAP refuses an unlock, Fractal now logs the session off, which releases the lock,
+  and checks from a new session that it went; only a lock that survives that is reported as stuck.
+  A lock request whose answer is lost or names no handle also ends in a logoff.
+- A stateful session SAP loses part-way (HTTP 400 "Session not found") is reported as
+  `sap_session_lost`, whichever step it broke, instead of a bare "Bad Request".
+- `message set` whose messages landed but whose lock could not be released is a success with a
+  warning, not `edit_unlock_failed`. A write that added messages and then failed on the changes says
+  which were added rather than "Nothing was written", and a transport refusal is classified the same
+  way as every other write's.
+- A package delete that fails no longer hides a lock it could not release, and an object or package
+  delete SAP refuses over its transport reports `edit_transport_refused` and names the holding
+  request.
+- `edit set-xml` that cannot read the document under its lock reports
+  `edit_xml_locked_read_failed` ("the object was not changed") instead of a verification failure
+  saying the write may have landed.
+- A stuck lock is no longer lost from the error when a later step (a read-back, a discard's
+  activation, a delete's check) also fails.
 - `edit set-xml --type MSAG` refused by SAP for a text over 73 characters, or a raw `&` or `<`, now
   says so (`edit_xml_message_class_unreadable`) instead of naming SAP's transformation. Its help
   lists every metadata type it accepts.

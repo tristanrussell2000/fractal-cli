@@ -13,7 +13,7 @@
 #[must_use]
 pub fn still_locked_warning(still_locked: bool) -> Option<String> {
     still_locked.then(|| {
-        "The change was saved, but releasing the object's lock failed, so the object is still locked. Clear the lock before editing it again; do not repeat this command, because the change already landed."
+        "The change was saved, but the object is still locked: neither the unlock nor logging the SAP session off released it. It stays locked until SAP times the session out (30 minutes by default) or it is cleared in SM12; do not repeat this command, because the change already landed."
             .to_owned()
     })
 }

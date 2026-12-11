@@ -529,6 +529,7 @@ async fn transport_attachment_failure_stops_before_activation() {
             "<error><message>Object is already locked in request AB1K900999</message></error>",
         ))
         .expect(1)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
 
@@ -563,6 +564,7 @@ async fn a_transport_refusal_names_the_request_the_check_reports() {
             "<error><message>Object R3TR CLAS ZCL_SAMPLE is already locked in request A4HK900781 of user DEVUSER2</message></error>",
         ))
         .expect(1)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -651,6 +653,7 @@ async fn attaches_the_parent_transport_before_activation() {
             "<lockResult><LOCK_HANDLE>{LOCK_HANDLE}</LOCK_HANDLE></lockResult>"
         )))
         .expect(1)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
     Mock::given(method("POST"))

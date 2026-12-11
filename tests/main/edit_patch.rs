@@ -366,6 +366,7 @@ async fn reports_lock_contention_without_reading_or_unlocking() {
             ),
         )
         .expect(1)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
 
@@ -393,6 +394,7 @@ async fn rejects_a_successful_lock_response_that_contains_no_handle() {
         .and(query_param("_action", "LOCK"))
         .respond_with(ResponseTemplate::new(200).set_body_string("<lockResult/>"))
         .expect(1)
+        .up_to_n_times(1)
         .mount(&server)
         .await;
 
@@ -407,6 +409,14 @@ async fn rejects_a_successful_lock_response_that_contains_no_handle() {
         AdtSourcePatchError::Session(AdtEditSessionError::LockHandleMissing { .. })
     ));
     assert_eq!(error.code(), "edit_lock_response_invalid");
+    // SAP may have granted a lock this client has no handle for, so the
+    // session that holds it is logged off.
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.url.path() == "/sap/public/bc/icf/logoff")
+    );
     server.verify().await;
 }
 
@@ -555,6 +565,102 @@ async fn a_stuck_lock_after_a_successful_write_is_reported_without_failing_the_w
         result.still_locked,
         "a lock that could not be released must reach the caller"
     );
+    server.verify().await;
+}
+
+/// A session whose unlock SAP refuses once: the logoff, the new session's
+/// handshake, and the check lock that follows are all mounted.
+async fn mount_refused_unlock_then_logoff(server: &MockServer, check_lock: ResponseTemplate) {
+    mount_csrf_session(server).await;
+    mount_successful_lock(server).await;
+    SESSION
+        .source_read("inactive")
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(ORIGINAL_SOURCE.as_bytes()))
+        .mount(server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(SOURCE_PATH))
+        .and(query_param("lockHandle", LOCK_HANDLE))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(server)
+        .await;
+    SESSION
+        .unlock_request()
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/sap/public/bc/icf/logoff"))
+        .and(query_param("sap-client", "903"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/sap/bc/adt/core/discovery"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-csrf-token", "mock-csrf-token")
+                .insert_header("set-cookie", "SAP_SESSIONID=edit-test; Path=/"),
+        )
+        .expect(1)
+        .mount(server)
+        .await;
+    SESSION
+        .lock_request(None)
+        .respond_with(check_lock)
+        .expect(1)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn a_refused_unlock_is_released_by_logging_the_session_off() {
+    let server = MockServer::start().await;
+    mount_refused_unlock_then_logoff(
+        &server,
+        ResponseTemplate::new(200).set_body_string(SESSION.lock_result_body()),
+    )
+    .await;
+    SESSION
+        .unlock_request()
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let profile = profile(server.uri());
+    let mut client = SapClient::new(&profile, "password".to_owned()).unwrap();
+    let result = patch_adt_source_atomically(&mut client, &profile.edit_policy(), &patch_request())
+        .await
+        .unwrap();
+
+    // The new session could take the lock, so the logoff released it.
+    assert!(!result.still_locked);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_lock_that_outlives_the_logoff_is_still_reported() {
+    let server = MockServer::start().await;
+    mount_refused_unlock_then_logoff(
+        &server,
+        ResponseTemplate::new(403).set_body_string(
+            "<error><message>User DEVUSER1 is currently editing ZSAMPLE</message></error>",
+        ),
+    )
+    .await;
+
+    let profile = profile(server.uri());
+    let mut client = SapClient::new(&profile, "password".to_owned()).unwrap();
+    let result = patch_adt_source_atomically(&mut client, &profile.edit_policy(), &patch_request())
+        .await
+        .unwrap();
+
+    assert!(result.still_locked);
     server.verify().await;
 }
 

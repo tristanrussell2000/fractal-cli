@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 use thiserror::Error;
 
-use super::connect;
+use super::{connect, edit_lock_warning::still_locked_warning};
 use crate::{
     cli::{MessageListArgs, MessageSetArgs},
     output::{OutputFormat, print_json},
@@ -30,6 +30,9 @@ pub struct MessageSetOutput {
     status: &'static str,
     #[serde(flatten)]
     result: MessageSetResult,
+    /// Present when the messages were written but the class lock stuck.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -87,6 +90,7 @@ pub async fn message_set(
         } else {
             "written"
         },
+        warning: still_locked_warning(result.still_locked),
         result,
     })
 }
@@ -197,6 +201,9 @@ pub fn print_message_set(result: &MessageSetOutput, output: OutputFormat) {
         if !numbers.is_empty() {
             let _ = writeln!(readable, "{label}: {}", numbers.join(", "));
         }
+    }
+    if let Some(warning) = &result.warning {
+        let _ = writeln!(readable, "warning: {warning}");
     }
     print!("{readable}");
 }

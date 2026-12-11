@@ -51,20 +51,33 @@ use commands::transport::{
 use commands::undo::{object_undo, print_object_undo};
 use fractal::journal::entry::RowOperation;
 use fractal::sap::service_binding::PublishOperation;
-use output::{default_output_format, run_and_print_with, run_and_print_with_async};
+use output::{OutputFormat, default_output_format, run_and_print_with, run_and_print_with_async};
 use reported::Reported;
 
-// A flat dispatch table: one arm per command, each forwarding to its handler.
-// Splitting it into per-family functions would add a layer of indirection
-// without making any arm easier to read, and `main.rs` is deliberately nothing
-// but this table.
-#[allow(clippy::too_many_lines)]
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
     let output = cli.output.unwrap_or_else(default_output_format);
+    let exit_code = tokio::select! {
+        exit_code = run(&cli, output) => exit_code,
+        _ = tokio::signal::ctrl_c() => {
+            eprintln!("interrupted; logging off the SAP session to release its locks");
+            130
+        }
+    };
+    fractal::sap::client::end_open_sessions().await;
+    if exit_code != 0 {
+        std::process::exit(exit_code);
+    }
+}
 
-    let exit_code = match &cli.command {
+// A flat dispatch table: one arm per command, each forwarding to its handler.
+// Splitting it into per-family functions would add a layer of indirection
+// without making any arm easier to read, and `run` is deliberately nothing but
+// this table.
+#[allow(clippy::too_many_lines)]
+async fn run(cli: &Cli, output: OutputFormat) -> i32 {
+    match &cli.command {
         Command::Auth {
             command: AuthCommand::Login(args),
         } => run_and_print_with(|| auth_login(args), print_auth_login, output),
@@ -602,9 +615,5 @@ async fn main() {
             )
             .await
         }
-    };
-
-    if exit_code != 0 {
-        std::process::exit(exit_code);
     }
 }
