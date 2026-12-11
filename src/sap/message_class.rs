@@ -1,0 +1,1134 @@
+//! Message classes read and written message by message.
+//!
+//! SAP's PUT on a message class is an upsert by number: a message the body
+//! leaves out is not touched. So a write carries only the messages it changes,
+//! under the class lock, which also excludes the per-message locks Eclipse
+//! takes. There is no inactive version: the texts are live once written.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderValue};
+use serde::Serialize;
+use thiserror::Error;
+
+use super::{
+    adt_object_identity::AdtObjectIdentity,
+    client::{SapClient, SapClientError},
+    edit_session::{
+        AdtEditSessionError, AdtObjectLock, acquire_adt_object_lock, release_adt_object_lock,
+        stateful_session_headers,
+    },
+    editable_source::{AdtEditTargetValidationError, canonicalize_transport_request},
+    metadata_object::{MetadataAdtObjectType, metadata_object_identity},
+    package_authorization::{PackageAuthorizationError, authorize_known_package},
+    table::{QueryOptions, TableError, run_query},
+    transport_check::{TransportRefusal, explain_refusal},
+};
+use crate::config::EditPolicy;
+use crate::reportable_error::{ReportableError, sap_http_status};
+
+pub const MEDIA_TYPE: &str = "application/vnd.sap.adt.mc.messageclass+xml";
+/// `T100-TEXT` is `CHAR 73`.
+pub const TEXT_MAX: usize = 73;
+const MC_NAMESPACE: &str = "http://www.sap.com/adt/MessageClass";
+const ADTCORE_NAMESPACE: &str = "http://www.sap.com/adt/core";
+/// Messages per long-text query.
+const DOKIL_CHUNK: usize = 50;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Message {
+    pub number: String,
+    pub text: String,
+    pub self_explanatory: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_changed_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_changed_on: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageClassDocument {
+    pub name: String,
+    pub language: String,
+    pub master_language: String,
+    pub description: String,
+    pub package: String,
+    pub messages: Vec<Message>,
+}
+
+/// One requested change; at least one of the two is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageChange {
+    pub number: String,
+    pub text: Option<String>,
+    pub self_explanatory: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MessagePlan {
+    pub creates: Vec<Message>,
+    pub updates: Vec<Message>,
+    /// Named, but already holding exactly that text and flag.
+    pub unchanged: Vec<String>,
+}
+
+impl MessagePlan {
+    const fn is_empty(&self) -> bool {
+        self.creates.is_empty() && self.updates.is_empty()
+    }
+
+    fn written(&self) -> impl Iterator<Item = &Message> {
+        self.creates.iter().chain(&self.updates)
+    }
+}
+
+/// One `DOKIL` row of a message's documentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentationRow {
+    pub language: String,
+    pub doc_type: String,
+    pub state: String,
+    pub self_definition: String,
+    pub text_lines: String,
+}
+
+impl DocumentationRow {
+    /// The self-explanatory marker SAP writes: `SELFDEF '3'` and no text.
+    fn is_marker(&self) -> bool {
+        self.self_definition == "3" && self.text_lines.trim_start_matches('0').is_empty()
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum MessageClassError {
+    #[error(transparent)]
+    Validation(#[from] AdtEditTargetValidationError),
+    #[error("nothing to write: pass --message NNN=TEXT or --self-explanatory NNN=true|false")]
+    NothingRequested,
+    #[error("message number '{value}' is not three digits")]
+    InvalidNumber { value: String },
+    #[error("message {number} is named more than once")]
+    DuplicateNumber { number: String },
+    #[error("message {number} has an empty text")]
+    EmptyText { number: String },
+    #[error("message {number} is {length} characters; a message holds at most {TEXT_MAX}")]
+    TextTooLong { number: String, length: usize },
+    #[error("message {number} contains a line break, tab or other control character")]
+    TextUnusable { number: String },
+    #[error("message {number} ends in whitespace, which SAP drops")]
+    TrailingWhitespace { number: String },
+    #[error("message {number} does not exist, so it needs a text")]
+    NewMessageNeedsText { number: String },
+    #[error("could not read message class {name}: {source}")]
+    Read {
+        name: String,
+        #[source]
+        source: SapClientError,
+    },
+    #[error("message class {name} could not be read: {reason}")]
+    Parse { name: String, reason: String },
+    #[error(
+        "message class {name} is served in {language} but its original language is {master_language}"
+    )]
+    LanguageMismatch {
+        name: String,
+        language: String,
+        master_language: String,
+    },
+    #[error(
+        "message class {name} is in transportable package {package} and no --transport was given"
+    )]
+    TransportRequired { name: String, package: String },
+    #[error(transparent)]
+    Package(#[from] PackageAuthorizationError),
+    #[error(
+        "message {number} has a long text ({languages}) that this write would delete: {reason}"
+    )]
+    LongTextAtRisk {
+        number: String,
+        languages: String,
+        reason: &'static str,
+    },
+    #[error("could not read the long texts of {name}: {source}")]
+    LongTextRead {
+        name: String,
+        #[source]
+        source: Box<TableError>,
+    },
+    #[error("could not tell whether every long text of {name} was seen")]
+    LongTextIncomplete { name: String },
+    #[error(transparent)]
+    Lock(#[from] AdtEditSessionError),
+    #[error("SAP refused the write to {name}: {source}")]
+    Write {
+        name: String,
+        #[source]
+        source: SapClientError,
+        refusal: Option<Box<TransportRefusal>>,
+    },
+    #[error("message class {name} changed while it was being written; nothing was written")]
+    Changed { name: String },
+    #[error("message class {name} does not read back as written: {numbers}")]
+    NotApplied { name: String, numbers: String },
+    #[error("{0} The class lock may still be held.")]
+    AbandonedLock(Box<Self>),
+}
+
+impl ReportableError for MessageClassError {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::Validation(error) => error.code(),
+            Self::NothingRequested => "message_nothing_requested",
+            Self::InvalidNumber { .. } => "message_number_invalid",
+            Self::DuplicateNumber { .. } => "message_number_duplicate",
+            Self::EmptyText { .. } => "message_text_empty",
+            Self::TextTooLong { .. } => "message_text_too_long",
+            Self::TextUnusable { .. } => "message_text_unusable",
+            Self::TrailingWhitespace { .. } => "message_text_trailing_whitespace",
+            Self::NewMessageNeedsText { .. } => "message_new_needs_text",
+            Self::Read { .. } => "message_class_read_failed",
+            Self::Parse { .. } => "message_class_unreadable",
+            Self::LanguageMismatch { .. } => "message_class_language_mismatch",
+            Self::TransportRequired { .. } => "message_class_transport_required",
+            Self::Package(error) => error.code(),
+            Self::LongTextAtRisk { .. } => "message_long_text_at_risk",
+            Self::LongTextRead { .. } | Self::LongTextIncomplete { .. } => {
+                "message_long_text_read_failed"
+            }
+            Self::Lock(error) => error.code(),
+            Self::Write { refusal, .. } => {
+                if refusal.is_some() {
+                    "edit_transport_refused"
+                } else {
+                    "message_class_write_failed"
+                }
+            }
+            Self::Changed { .. } => "message_class_changed",
+            Self::NotApplied { .. } => "message_class_write_not_applied",
+            Self::AbandonedLock(error) => error.code(),
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        match self {
+            Self::Read { source, .. } | Self::Write { source, .. } => sap_http_status(Some(source)),
+            Self::Lock(error) => error.status(),
+            Self::LongTextRead { source, .. } => source.status(),
+            Self::AbandonedLock(error) => error.status(),
+            _ => None,
+        }
+    }
+
+    fn hint(&self) -> Option<String> {
+        Some(match self {
+            Self::Validation(error) => return error.hint(),
+            Self::Package(error) => return error.hint(),
+            Self::Lock(error) => return error.hint(),
+            Self::LongTextRead { source, .. } => return source.hint(),
+            Self::NothingRequested => "Name at least one message.".to_owned(),
+            Self::InvalidNumber { .. } => "Numbers run from 000 to 999.".to_owned(),
+            Self::DuplicateNumber { .. } => "Give each message once.".to_owned(),
+            Self::EmptyText { .. } => "A message needs a text.".to_owned(),
+            Self::TextTooLong { .. } => {
+                format!("Shorten it to {TEXT_MAX} characters or fewer, placeholders such as &1 included.")
+            }
+            Self::TextUnusable { .. } => "A message is a single line.".to_owned(),
+            Self::TrailingWhitespace { .. } => "Trim the end of the text.".to_owned(),
+            Self::NewMessageNeedsText { .. } => {
+                "Pass --message NNN=TEXT for it; `fractal message list` shows which numbers exist."
+                    .to_owned()
+            }
+            Self::Read { .. } => "Check the class name: `fractal object search` finds it.".to_owned(),
+            Self::Parse { .. } => "Read it with `fractal object xml` to see what SAP sent.".to_owned(),
+            Self::LanguageMismatch { master_language, .. } => format!(
+                "Fractal writes texts only in a class's original language. Use a profile that logs on in {master_language}."
+            ),
+            Self::TransportRequired { .. } => "Pass --transport. Without one SAP writes the messages and records them in no request.".to_owned(),
+            Self::LongTextAtRisk { .. } => "Nothing was written. Edit this message in SE91, where its long text can be kept or rewritten.".to_owned(),
+            Self::LongTextIncomplete { .. } => "Nothing was written. Retry; if it persists, name fewer messages.".to_owned(),
+            Self::Write { refusal, .. } => {
+                return refusal
+                    .as_ref()
+                    .and_then(|refusal| refusal.hint())
+                    .or_else(|| Some("Nothing was written.".to_owned()));
+            }
+            Self::Changed { .. } => "Someone changed these messages at the same moment. Read the class and retry.".to_owned(),
+            Self::NotApplied { .. } => "SAP answered success. Read the class with `fractal message list` and compare; a message held in another user's request is one known cause.".to_owned(),
+            Self::AbandonedLock(error) => {
+                return Some(format!(
+                    "{} The class lock may remain: it lapses with the session, or clear it in SM12.",
+                    error.hint().unwrap_or_default()
+                ));
+            }
+        })
+    }
+
+    fn suggested_command(&self) -> Option<String> {
+        match self {
+            Self::Write { refusal, .. } => refusal
+                .as_ref()
+                .and_then(|refusal| refusal.suggested_command()),
+            Self::AbandonedLock(error) => error.suggested_command(),
+            _ => None,
+        }
+    }
+}
+
+/// What `message list` returns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MessageClassListing {
+    pub name: String,
+    pub description: String,
+    pub package: String,
+    pub original_language: String,
+    pub messages: Vec<ListedMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListedMessage {
+    #[serde(flatten)]
+    pub message: Message,
+    /// A real long text exists, in any language: `DOKIL` rows other than the
+    /// self-explanatory marker.
+    pub long_text: bool,
+}
+
+/// What `message set` changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MessageSetResult {
+    pub name: String,
+    pub package: String,
+    pub transport: Option<String>,
+    pub added: Vec<String>,
+    pub updated: Vec<String>,
+    pub unchanged: Vec<String>,
+    pub messages: Vec<Message>,
+}
+
+/// Reads a class's messages and whether each has a long text.
+///
+/// # Errors
+///
+/// Returns [`MessageClassError`] when the class or its long texts cannot be
+/// read.
+pub async fn list_messages(
+    sap: &mut SapClient,
+    policy: &EditPolicy,
+    name: &str,
+) -> Result<MessageClassListing, MessageClassError> {
+    let identity = identity(name, policy)?;
+    let document = read_document(sap, &identity, false).await?;
+    let numbers: Vec<String> = document.messages.iter().map(|m| m.number.clone()).collect();
+    let rows = read_documentation(sap, &document.name, &numbers).await?;
+    Ok(MessageClassListing {
+        name: document.name,
+        description: document.description,
+        package: document.package,
+        original_language: document.master_language,
+        messages: document
+            .messages
+            .into_iter()
+            .map(|message| {
+                let long_text = rows
+                    .get(&message.number)
+                    .is_some_and(|rows| rows.iter().any(|row| !row.is_marker()));
+                ListedMessage { message, long_text }
+            })
+            .collect(),
+    })
+}
+
+/// Adds and changes messages, leaving every other message alone.
+///
+/// # Errors
+///
+/// Returns [`MessageClassError`] for an invalid request, a long text the write
+/// would delete, a refused lock or write, or a read-back that disagrees.
+pub async fn set_messages(
+    sap: &mut SapClient,
+    policy: &EditPolicy,
+    name: &str,
+    changes: &[MessageChange],
+    transport: Option<&str>,
+) -> Result<MessageSetResult, MessageClassError> {
+    validate_changes(changes)?;
+    let identity = identity(name, policy)?;
+    let transport =
+        canonicalize_transport_request(transport).map_err(AdtEditTargetValidationError::from)?;
+
+    let before = read_document(sap, &identity, false).await?;
+    check_writable(&before, policy, transport.as_deref())?;
+    let plan = plan_changes(&before, changes)?;
+    let numbers: Vec<String> = plan.written().map(|m| m.number.clone()).collect();
+    let documentation = read_documentation(sap, &before.name, &numbers).await?;
+    for message in plan.written() {
+        let rows = documentation
+            .get(&message.number)
+            .map_or(&[][..], Vec::as_slice);
+        check_long_text(message, rows)?;
+    }
+    if plan.is_empty() {
+        return Ok(result(&before, transport, plan));
+    }
+
+    let lock = acquire_adt_object_lock(sap, &identity.object_uri, transport.as_deref()).await?;
+    let written = write_under_lock(sap, &identity, &lock, changes, &plan).await;
+    let released = release_adt_object_lock(sap, &identity.object_uri, &lock).await;
+    match (written, released) {
+        (Ok(()), Ok(())) => Ok(result(&before, transport, plan)),
+        (Ok(()), Err(error)) => Err(error.into()),
+        (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(_)) => Err(MessageClassError::AbandonedLock(Box::new(error))),
+    }
+}
+
+async fn write_under_lock(
+    sap: &mut SapClient,
+    identity: &AdtObjectIdentity,
+    lock: &AdtObjectLock,
+    changes: &[MessageChange],
+    plan: &MessagePlan,
+) -> Result<(), MessageClassError> {
+    // The long-text check was made on the plan read before the lock; a plan
+    // that differs now was made on stale messages.
+    let locked = read_document(sap, identity, true).await?;
+    if plan_changes(&locked, changes)? != *plan {
+        return Err(MessageClassError::Changed { name: locked.name });
+    }
+    // Separate requests: SAP applies an update's self-explanatory flag only
+    // when the same request creates nothing.
+    if !plan.creates.is_empty() {
+        put_messages(sap, identity, lock, &locked, &plan.creates, None).await?;
+    }
+    if !plan.updates.is_empty() {
+        put_messages(
+            sap,
+            identity,
+            lock,
+            &locked,
+            &plan.updates,
+            Some(lock.handle()),
+        )
+        .await?;
+    }
+    // Read on the server that wrote: the T100 buffer of another lags.
+    let after = read_document(sap, identity, true).await?;
+    let mismatched = mismatches(&locked, plan, &after);
+    if mismatched.is_empty() {
+        Ok(())
+    } else {
+        Err(MessageClassError::NotApplied {
+            name: after.name,
+            numbers: mismatched.join(", "),
+        })
+    }
+}
+
+async fn put_messages(
+    sap: &mut SapClient,
+    identity: &AdtObjectIdentity,
+    lock: &AdtObjectLock,
+    document: &MessageClassDocument,
+    messages: &[Message],
+    message_lock: Option<&str>,
+) -> Result<(), MessageClassError> {
+    let mut headers = stateful_session_headers();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(MEDIA_TYPE));
+    let mut query = vec![("lockHandle", lock.handle())];
+    if let Some(transport) = lock.transport() {
+        query.push(("corrNr", transport));
+    }
+    let body = messages_body(document, messages, message_lock);
+    let Err(source) = sap
+        .put_text(&identity.object_uri, &query, &body, headers)
+        .await
+    else {
+        return Ok(());
+    };
+    let refusal = explain_refusal(
+        sap,
+        &identity.object_uri,
+        lock.transport(),
+        &source,
+        stateful_session_headers(),
+    )
+    .await;
+    Err(MessageClassError::Write {
+        name: document.name.clone(),
+        source,
+        refusal,
+    })
+}
+
+fn identity(name: &str, policy: &EditPolicy) -> Result<AdtObjectIdentity, MessageClassError> {
+    Ok(metadata_object_identity(
+        MetadataAdtObjectType::MessageClass,
+        name,
+        policy,
+    )?)
+}
+
+fn check_writable(
+    document: &MessageClassDocument,
+    policy: &EditPolicy,
+    transport: Option<&str>,
+) -> Result<(), MessageClassError> {
+    if !document
+        .language
+        .eq_ignore_ascii_case(&document.master_language)
+    {
+        return Err(MessageClassError::LanguageMismatch {
+            name: document.name.clone(),
+            language: document.language.clone(),
+            master_language: document.master_language.clone(),
+        });
+    }
+    if policy.restricts_packages() {
+        authorize_known_package(policy, &document.name, &document.package)?;
+    }
+    if transport.is_none() && !document.package.starts_with('$') {
+        return Err(MessageClassError::TransportRequired {
+            name: document.name.clone(),
+            package: document.package.clone(),
+        });
+    }
+    Ok(())
+}
+
+fn result(
+    document: &MessageClassDocument,
+    transport: Option<String>,
+    plan: MessagePlan,
+) -> MessageSetResult {
+    MessageSetResult {
+        name: document.name.clone(),
+        package: document.package.clone(),
+        transport,
+        added: plan.creates.iter().map(|m| m.number.clone()).collect(),
+        updated: plan.updates.iter().map(|m| m.number.clone()).collect(),
+        unchanged: plan.unchanged,
+        messages: plan.creates.into_iter().chain(plan.updates).collect(),
+    }
+}
+
+async fn read_document(
+    sap: &SapClient,
+    identity: &AdtObjectIdentity,
+    stateful: bool,
+) -> Result<MessageClassDocument, MessageClassError> {
+    let mut headers = if stateful {
+        stateful_session_headers()
+    } else {
+        reqwest::header::HeaderMap::new()
+    };
+    headers.insert(ACCEPT, HeaderValue::from_static(MEDIA_TYPE));
+    let read_failed = |source| MessageClassError::Read {
+        name: identity.name.clone(),
+        source,
+    };
+    let bytes = sap
+        .get_bytes_with_query_and_headers(&identity.object_uri, &[], headers)
+        .await
+        .map_err(read_failed)?;
+    let xml = String::from_utf8(bytes).map_err(|_| MessageClassError::Parse {
+        name: identity.name.clone(),
+        reason: "the response is not UTF-8".to_owned(),
+    })?;
+    parse_document(&xml).map_err(|reason| MessageClassError::Parse {
+        name: identity.name.clone(),
+        reason,
+    })
+}
+
+/// Parses SAP's message class document.
+///
+/// # Errors
+///
+/// Returns why the document is not a message class Fractal can work with.
+pub fn parse_document(xml: &str) -> Result<MessageClassDocument, String> {
+    let document = roxmltree::Document::parse(xml).map_err(|error| error.to_string())?;
+    let root = document.root_element();
+    if root.tag_name().namespace() != Some(MC_NAMESPACE) || root.tag_name().name() != "messageClass"
+    {
+        return Err(format!(
+            "the root element is {}, not mc:messageClass",
+            root.tag_name().name()
+        ));
+    }
+    let core = |node: roxmltree::Node<'_, '_>, name: &str| {
+        node.attribute((ADTCORE_NAMESPACE, name)).map(str::to_owned)
+    };
+    let name = core(root, "name").ok_or("the class has no adtcore:name")?;
+    let package = root
+        .children()
+        .find(|child| child.has_tag_name((ADTCORE_NAMESPACE, "packageRef")))
+        .and_then(|node| core(node, "name"))
+        .ok_or("the class has no package")?;
+
+    let mut messages = Vec::new();
+    let mut seen = BTreeSet::new();
+    for node in root
+        .children()
+        .filter(|child| child.has_tag_name((MC_NAMESPACE, "messages")))
+    {
+        let number = mc(node, "msgno").unwrap_or_default().to_owned();
+        if !is_message_number(&number) {
+            return Err(format!("a message number '{number}' is not three digits"));
+        }
+        if !seen.insert(number.clone()) {
+            return Err(format!("message {number} appears twice"));
+        }
+        let text = mc(node, "msgtext")
+            .ok_or_else(|| format!("message {number} has no text attribute"))?
+            .to_owned();
+        let self_explanatory = match mc(node, "selfexplainatory") {
+            Some("true") => true,
+            Some("false") => false,
+            other => {
+                return Err(format!(
+                    "message {number} has self-explanatory '{}'",
+                    other.unwrap_or_default()
+                ));
+            }
+        };
+        messages.push(Message {
+            number,
+            text,
+            self_explanatory,
+            last_changed_by: mc(node, "lastchangedby")
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+            last_changed_on: mc(node, "lastmodified")
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+        });
+    }
+    messages.sort_by(|a, b| a.number.cmp(&b.number));
+    Ok(MessageClassDocument {
+        name: name.to_ascii_uppercase(),
+        language: core(root, "language").unwrap_or_default(),
+        master_language: core(root, "masterLanguage").unwrap_or_default(),
+        description: core(root, "description").unwrap_or_default(),
+        package: package.to_ascii_uppercase(),
+        messages,
+    })
+}
+
+fn mc<'a>(node: roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str> {
+    node.attribute((MC_NAMESPACE, name))
+}
+
+fn is_message_number(value: &str) -> bool {
+    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Checks the request alone, before anything is read.
+///
+/// # Errors
+///
+/// Returns the first problem found.
+pub fn validate_changes(changes: &[MessageChange]) -> Result<(), MessageClassError> {
+    if changes.is_empty() {
+        return Err(MessageClassError::NothingRequested);
+    }
+    let mut seen = BTreeSet::new();
+    for change in changes {
+        let number = &change.number;
+        if !is_message_number(number) {
+            return Err(MessageClassError::InvalidNumber {
+                value: number.clone(),
+            });
+        }
+        if !seen.insert(number) {
+            return Err(MessageClassError::DuplicateNumber {
+                number: number.clone(),
+            });
+        }
+        let Some(text) = &change.text else {
+            continue;
+        };
+        let number = number.clone();
+        if text.trim().is_empty() {
+            return Err(MessageClassError::EmptyText { number });
+        }
+        if text
+            .chars()
+            .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+        {
+            return Err(MessageClassError::TextUnusable { number });
+        }
+        if text.ends_with(char::is_whitespace) {
+            return Err(MessageClassError::TrailingWhitespace { number });
+        }
+        // A CHAR field on a Unicode system counts UTF-16 code units.
+        let length = text.encode_utf16().count();
+        if length > TEXT_MAX {
+            return Err(MessageClassError::TextTooLong { number, length });
+        }
+    }
+    Ok(())
+}
+
+/// Splits a validated request into creates, updates and no-ops.
+///
+/// A new message is self-explanatory unless told otherwise, as in SE91; an
+/// existing one keeps its flag.
+///
+/// # Errors
+///
+/// Returns [`MessageClassError::NewMessageNeedsText`] for a flag-only change to
+/// a message that does not exist.
+pub fn plan_changes(
+    document: &MessageClassDocument,
+    changes: &[MessageChange],
+) -> Result<MessagePlan, MessageClassError> {
+    let existing: BTreeMap<&str, &Message> = document
+        .messages
+        .iter()
+        .map(|message| (message.number.as_str(), message))
+        .collect();
+    let mut plan = MessagePlan::default();
+    for change in changes {
+        match existing.get(change.number.as_str()) {
+            None => {
+                let text =
+                    change
+                        .text
+                        .clone()
+                        .ok_or_else(|| MessageClassError::NewMessageNeedsText {
+                            number: change.number.clone(),
+                        })?;
+                plan.creates.push(Message {
+                    number: change.number.clone(),
+                    text,
+                    self_explanatory: change.self_explanatory.unwrap_or(true),
+                    last_changed_by: None,
+                    last_changed_on: None,
+                });
+            }
+            Some(current) => {
+                let next = Message {
+                    number: change.number.clone(),
+                    text: change.text.clone().unwrap_or_else(|| current.text.clone()),
+                    self_explanatory: change.self_explanatory.unwrap_or(current.self_explanatory),
+                    last_changed_by: None,
+                    last_changed_on: None,
+                };
+                if next.text == current.text && next.self_explanatory == current.self_explanatory {
+                    plan.unchanged.push(change.number.clone());
+                } else {
+                    plan.updates.push(next);
+                }
+            }
+        }
+    }
+    for list in [&mut plan.creates, &mut plan.updates] {
+        list.sort_by(|a, b| a.number.cmp(&b.number));
+    }
+    plan.unchanged.sort();
+    Ok(plan)
+}
+
+/// Refuses a write that would delete a real long text.
+///
+/// SAP's write runs `update_self_def` for every message it writes: unless an
+/// active English long text exists it deletes every documentation row of the
+/// message, and a self-explanatory message loses them all.
+///
+/// # Errors
+///
+/// Returns [`MessageClassError::LongTextAtRisk`] when that would happen.
+pub fn check_long_text(
+    message: &Message,
+    rows: &[DocumentationRow],
+) -> Result<(), MessageClassError> {
+    let real: Vec<&DocumentationRow> = rows.iter().filter(|row| !row.is_marker()).collect();
+    if real.is_empty() {
+        return Ok(());
+    }
+    let languages = real
+        .iter()
+        .map(|row| row.language.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let reason = if message.self_explanatory {
+        "SAP deletes the long text of a self-explanatory message"
+    } else if !real
+        .iter()
+        .any(|row| row.language == "E" && row.doc_type == "E" && row.state == "A")
+    {
+        "SAP deletes a long text that has no active English version"
+    } else {
+        return Ok(());
+    };
+    Err(MessageClassError::LongTextAtRisk {
+        number: message.number.clone(),
+        languages,
+        reason,
+    })
+}
+
+async fn read_documentation(
+    sap: &mut SapClient,
+    class: &str,
+    numbers: &[String],
+) -> Result<BTreeMap<String, Vec<DocumentationRow>>, MessageClassError> {
+    let mut rows: BTreeMap<String, Vec<DocumentationRow>> = BTreeMap::new();
+    for chunk in numbers.chunks(DOKIL_CHUNK) {
+        let objects = chunk
+            .iter()
+            .map(|number| format!("'{class}{number}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let query = format!(
+            "SELECT object, langu, typ, dokstate, selfdef, txtlines FROM dokil WHERE id = 'NA' AND object IN ( {objects} )"
+        );
+        let result = run_query(
+            sap,
+            &query,
+            &QueryOptions {
+                offset: 0,
+                limit: 5000,
+            },
+        )
+        .await
+        .map_err(|source| MessageClassError::LongTextRead {
+            name: class.to_owned(),
+            source: Box::new(source),
+        })?;
+        if result
+            .total_rows
+            .is_some_and(|total| total > result.rows.len() as u64)
+        {
+            return Err(MessageClassError::LongTextIncomplete {
+                name: class.to_owned(),
+            });
+        }
+        for row in &result.rows {
+            let field = |index: usize| row.get(index).map_or("", |value| value.trim()).to_owned();
+            let Some(number) = field(0).strip_prefix(class).map(str::to_owned) else {
+                continue;
+            };
+            rows.entry(number).or_default().push(DocumentationRow {
+                language: field(1),
+                doc_type: field(2),
+                state: field(3),
+                self_definition: field(4),
+                text_lines: field(5),
+            });
+        }
+    }
+    Ok(rows)
+}
+
+/// The body for one PUT. Every root attribute is load-bearing: SAP clears the
+/// class description when it is missing and writes a blank language when the
+/// language is. A lock handle on an updated message makes SAP apply a flag
+/// change whose text is unchanged, which it otherwise skips.
+fn messages_body(
+    document: &MessageClassDocument,
+    messages: &[Message],
+    lock_handle: Option<&str>,
+) -> String {
+    let mut body = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><mc:messageClass xmlns:mc="{MC_NAMESPACE}" xmlns:adtcore="{ADTCORE_NAMESPACE}" adtcore:name="{}" adtcore:type="MSAG/N" adtcore:language="{}" adtcore:description="{}"><adtcore:packageRef adtcore:name="{}"/>"#,
+        escape(&document.name),
+        escape(&document.master_language),
+        escape(&document.description),
+        escape(&document.package),
+    );
+    let lock_attribute = lock_handle
+        .map(|handle| format!(r#" mc:lockhandle="{}""#, escape(handle)))
+        .unwrap_or_default();
+    for message in messages {
+        let _ = write!(
+            body,
+            r#"<mc:messages mc:msgno="{}" mc:msgtext="{}" mc:selfexplainatory="{}" mc:documented="{}"{lock_attribute}/>"#,
+            message.number,
+            escape(&message.text),
+            message.self_explanatory,
+            !message.self_explanatory,
+        );
+    }
+    body.push_str("</mc:messageClass>");
+    body
+}
+
+fn escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Numbers whose stored state differs from what the write should have left.
+fn mismatches(
+    before: &MessageClassDocument,
+    plan: &MessagePlan,
+    after: &MessageClassDocument,
+) -> Vec<String> {
+    let after: BTreeMap<&str, &Message> = after
+        .messages
+        .iter()
+        .map(|message| (message.number.as_str(), message))
+        .collect();
+    let mut expected: BTreeMap<&str, (&str, bool)> = before
+        .messages
+        .iter()
+        .map(|m| (m.number.as_str(), (m.text.as_str(), m.self_explanatory)))
+        .collect();
+    for message in plan.written() {
+        expected.insert(&message.number, (&message.text, message.self_explanatory));
+    }
+    let mut numbers: Vec<String> = expected
+        .iter()
+        .filter(|(number, (text, flag))| {
+            after
+                .get(*number)
+                .is_none_or(|stored| stored.text != *text || stored.self_explanatory != *flag)
+        })
+        .map(|(number, _)| (*number).to_owned())
+        .collect();
+    numbers.extend(
+        after
+            .keys()
+            .filter(|number| !expected.contains_key(*number))
+            .map(|number| (*number).to_owned()),
+    );
+    numbers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(number: &str, text: &str, self_explanatory: bool) -> Message {
+        Message {
+            number: number.to_owned(),
+            text: text.to_owned(),
+            self_explanatory,
+            last_changed_by: None,
+            last_changed_on: None,
+        }
+    }
+
+    fn class(messages: Vec<Message>) -> MessageClassDocument {
+        MessageClassDocument {
+            name: "ZSAMPLE".to_owned(),
+            language: "EN".to_owned(),
+            master_language: "EN".to_owned(),
+            description: "Sample & messages".to_owned(),
+            package: "ZSAMPLE_PKG".to_owned(),
+            messages,
+        }
+    }
+
+    fn change(number: &str, text: Option<&str>, flag: Option<bool>) -> MessageChange {
+        MessageChange {
+            number: number.to_owned(),
+            text: text.map(str::to_owned),
+            self_explanatory: flag,
+        }
+    }
+
+    fn row(language: &str, state: &str, self_definition: &str, lines: &str) -> DocumentationRow {
+        DocumentationRow {
+            language: language.to_owned(),
+            doc_type: "E".to_owned(),
+            state: state.to_owned(),
+            self_definition: self_definition.to_owned(),
+            text_lines: lines.to_owned(),
+        }
+    }
+
+    #[test]
+    fn parses_the_document_sap_serves() {
+        let xml = std::fs::read_to_string("testdata/message_class/zsample.xml").unwrap();
+        let document = parse_document(&xml).unwrap();
+        assert_eq!(document.name, "ZSAMPLE");
+        assert_eq!(document.package, "$TMP");
+        assert_eq!(document.master_language, "EN");
+        assert_eq!(document.description, "Sample message class");
+        assert_eq!(document.messages.len(), 2);
+        assert_eq!(document.messages[0].text, "Value &1 is not allowed");
+        assert!(document.messages[0].self_explanatory);
+        assert!(!document.messages[1].self_explanatory);
+        assert_eq!(
+            document.messages[1].last_changed_by.as_deref(),
+            Some("DEVUSER1")
+        );
+    }
+
+    #[test]
+    fn refuses_texts_sap_would_reject_or_change() {
+        let too_long = "x".repeat(TEXT_MAX + 1);
+        let cases = [
+            (change("1", Some("a"), None), "message_number_invalid"),
+            (change("001", Some("   "), None), "message_text_empty"),
+            (
+                change("001", Some(&too_long), None),
+                "message_text_too_long",
+            ),
+            (change("001", Some("a\tb"), None), "message_text_unusable"),
+            (
+                change("001", Some("ends "), None),
+                "message_text_trailing_whitespace",
+            ),
+        ];
+        for (request, code) in cases {
+            assert_eq!(validate_changes(&[request]).unwrap_err().code(), code);
+        }
+        assert_eq!(
+            validate_changes(&[
+                change("001", Some("a"), None),
+                change("001", None, Some(true))
+            ])
+            .unwrap_err()
+            .code(),
+            "message_number_duplicate"
+        );
+        assert!(validate_changes(&[change("001", Some(&"x".repeat(TEXT_MAX)), None)]).is_ok());
+    }
+
+    #[test]
+    fn counts_length_as_sap_does() {
+        // One character outside the BMP takes two UTF-16 units, as in ABAP.
+        let text = format!("{}😀", "x".repeat(TEXT_MAX - 1));
+        assert_eq!(
+            validate_changes(&[change("001", Some(&text), None)])
+                .unwrap_err()
+                .code(),
+            "message_text_too_long"
+        );
+    }
+
+    #[test]
+    fn plans_creates_updates_and_no_ops() {
+        let document = class(vec![
+            message("001", "One", true),
+            message("002", "Two", false),
+        ]);
+        let plan = plan_changes(
+            &document,
+            &[
+                change("003", Some("Three"), None),
+                change("001", Some("One"), None),
+                change("002", None, Some(true)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(plan.creates, vec![message("003", "Three", true)]);
+        assert_eq!(plan.updates, vec![message("002", "Two", true)]);
+        assert_eq!(plan.unchanged, vec!["001"]);
+    }
+
+    #[test]
+    fn a_new_message_needs_a_text() {
+        let error = plan_changes(&class(vec![]), &[change("004", None, Some(false))]).unwrap_err();
+        assert_eq!(error.code(), "message_new_needs_text");
+    }
+
+    #[test]
+    fn guards_real_long_texts_only() {
+        let marker = row("D", "N", "3", "00000");
+        let english = row("E", "A", "", "00004");
+        let german = row("D", "A", "", "00004");
+        assert!(check_long_text(&message("001", "x", true), &[marker]).is_ok());
+        assert!(
+            check_long_text(&message("001", "x", false), std::slice::from_ref(&english)).is_ok()
+        );
+        for (msg, rows) in [
+            (message("001", "x", true), vec![english]),
+            (message("001", "x", false), vec![german]),
+        ] {
+            assert_eq!(
+                check_long_text(&msg, &rows).unwrap_err().code(),
+                "message_long_text_at_risk"
+            );
+        }
+    }
+
+    #[test]
+    fn the_body_carries_everything_sap_would_otherwise_clear() {
+        let body = messages_body(
+            &class(vec![]),
+            &[message("005", "Value <&1> isn't \"ok\"", false)],
+            Some("HANDLE"),
+        );
+        assert!(
+            body.contains(r#"adtcore:description="Sample &amp; messages""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"adtcore:language="EN""#));
+        assert!(body.contains(r#"adtcore:packageRef adtcore:name="ZSAMPLE_PKG""#));
+        assert!(body.contains(
+            r#"mc:msgtext="Value &lt;&amp;1&gt; isn&apos;t &quot;ok&quot;" mc:selfexplainatory="false" mc:documented="true" mc:lockhandle="HANDLE""#
+        ), "{body}");
+        let parsed = roxmltree::Document::parse(&body).unwrap();
+        assert_eq!(parsed.root_element().tag_name().name(), "messageClass");
+        let created = messages_body(&class(vec![]), &[message("006", "New", true)], None);
+        assert!(!created.contains("lockhandle"), "{created}");
+    }
+
+    #[test]
+    fn read_back_names_every_message_that_moved() {
+        let before = class(vec![
+            message("001", "One", true),
+            message("002", "Two", true),
+        ]);
+        let plan = plan_changes(&before, &[change("003", Some("Three"), None)]).unwrap();
+        let good = class(vec![
+            message("001", "One", true),
+            message("002", "Two", true),
+            message("003", "Three", true),
+        ]);
+        assert!(mismatches(&before, &plan, &good).is_empty());
+        let bad = class(vec![
+            message("001", "One", false),
+            message("003", "Three", true),
+            message("009", "Stray", true),
+        ]);
+        assert_eq!(mismatches(&before, &plan, &bad), vec!["001", "002", "009"]);
+    }
+
+    #[test]
+    fn a_class_outside_a_local_package_needs_a_transport() {
+        let policy = EditPolicy {
+            customer_namespaces: vec!["Z*".to_owned()],
+            edit_packages: None,
+            allow_temporary_package: true,
+        };
+        let document = class(vec![]);
+        assert_eq!(
+            check_writable(&document, &policy, None).unwrap_err().code(),
+            "message_class_transport_required"
+        );
+        assert!(check_writable(&document, &policy, Some("A4HK900001")).is_ok());
+        let local = MessageClassDocument {
+            package: "$TMP".to_owned(),
+            ..class(vec![])
+        };
+        assert!(check_writable(&local, &policy, None).is_ok());
+        let translated = MessageClassDocument {
+            language: "DE".to_owned(),
+            ..local
+        };
+        assert_eq!(
+            check_writable(&translated, &policy, None)
+                .unwrap_err()
+                .code(),
+            "message_class_language_mismatch"
+        );
+    }
+}

@@ -219,7 +219,7 @@ async fn a_message_class_is_created_outside_the_ddic_collections() {
         .and(path("/sap/bc/adt/messageclass"))
         .and(header(
             "content-type",
-            "application/vnd.sap.adt.messageclass.v1+xml",
+            "application/vnd.sap.adt.mc.messageclass+xml",
         ))
         .and(body_string_contains("<mc:messageClass"))
         .and(body_string_contains(

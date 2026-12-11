@@ -19,6 +19,7 @@ pub mod exec_class;
 pub mod executor_lock;
 pub mod group_activation;
 mod inactive_source_save;
+pub mod message_class;
 pub mod metadata_activation;
 pub mod metadata_document;
 pub mod metadata_object;

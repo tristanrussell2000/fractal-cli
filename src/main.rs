@@ -6,8 +6,8 @@ mod reported;
 use clap::Parser;
 use cli::{
     AuthCommand, BindingCommand, Cli, Command, DumpCommand, EditCommand, GuardCommand,
-    InternalCommand, JournalCommand, ObjectCommand, PackageCommand, SelfCommand, SystemCommand,
-    TableCommand, TransportCommand,
+    InternalCommand, JournalCommand, MessageCommand, ObjectCommand, PackageCommand, SelfCommand,
+    SystemCommand, TableCommand, TransportCommand,
 };
 use commands::auth::{
     auth_list, auth_login, auth_password, auth_remove, auth_set, print_auth_list, print_auth_login,
@@ -30,6 +30,7 @@ use commands::journal::{
     journal_clear, journal_list, journal_show, print_journal_clear, print_journal_list,
     print_journal_show,
 };
+use commands::message::{message_list, message_set, print_message_list, print_message_set};
 use commands::object::{
     object_info, object_kinds, object_search, object_source, object_usages, object_xml,
     print_object_info, print_object_kinds, print_object_search, print_object_source,
@@ -411,6 +412,26 @@ async fn main() {
         Command::SelfManage {
             command: SelfCommand::Update(args),
         } => run_and_print_with_async(|| self_update(args), print_self_update, output).await,
+        Command::Message {
+            command: MessageCommand::List(args),
+        } => {
+            run_and_print_with_async(
+                || message_list(cli.profile.as_deref(), args),
+                print_message_list,
+                output,
+            )
+            .await
+        }
+        Command::Message {
+            command: MessageCommand::Set(args),
+        } => {
+            run_and_print_with_async(
+                || message_set(cli.profile.as_deref(), args),
+                print_message_set,
+                output,
+            )
+            .await
+        }
         Command::Dump {
             command: DumpCommand::List(args),
         } => {

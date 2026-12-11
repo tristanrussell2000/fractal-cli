@@ -17,6 +17,7 @@ pub mod guard;
 pub mod guard_hook;
 pub mod internal;
 pub mod journal;
+pub mod message;
 pub mod object;
 pub mod object_delete;
 pub mod object_outline;

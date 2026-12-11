@@ -142,7 +142,7 @@ impl MetadataAdtObjectType {
             Self::DataElement => "application/vnd.sap.adt.dataelements.v2+xml",
             Self::Domain => "application/vnd.sap.adt.domains.v2+xml",
             Self::TableType => "application/vnd.sap.adt.tabletype.v1+xml",
-            Self::MessageClass => "application/vnd.sap.adt.messageclass.v1+xml",
+            Self::MessageClass => super::message_class::MEDIA_TYPE,
             Self::ServiceBinding => {
                 "application/vnd.sap.adt.businessservices.servicebinding.v2+xml"
             }
@@ -243,6 +243,10 @@ pub enum MetadataObjectWriteError {
     /// writing back exactly what was read fails until the caller adds it.
     #[error("SAP requires a description on this object: {0}")]
     DescriptionMissing(#[source] SapClientError),
+    /// SAP could not deserialize a message class document. Its message names
+    /// the transformation, not the cause.
+    #[error("SAP could not read the message class document: {0}")]
+    MessageClassUnreadable(#[source] SapClientError),
     #[error("could not read {name} back: {source}")]
     Read {
         name: String,
@@ -270,6 +274,7 @@ impl ReportableError for MetadataObjectWriteError {
             Self::Write { source, .. } if is_transport_refusal(source) => TRANSPORT_REFUSED,
             Self::Write { .. } => "edit_xml_write_failed",
             Self::DescriptionMissing(_) => "edit_xml_description_missing",
+            Self::MessageClassUnreadable(_) => "edit_xml_message_class_unreadable",
             Self::Read { .. } => "edit_xml_verification_failed",
         }
     }
@@ -278,9 +283,9 @@ impl ReportableError for MetadataObjectWriteError {
         match self {
             Self::AbandonedLock(primary) => primary.status(),
             Self::Session(error) => error.status(),
-            Self::Write { source: error, .. } | Self::DescriptionMissing(error) => {
-                sap_http_status(Some(error))
-            }
+            Self::Write { source: error, .. }
+            | Self::DescriptionMissing(error)
+            | Self::MessageClassUnreadable(error) => sap_http_status(Some(error)),
             Self::Read { source, .. } => sap_http_status(Some(source)),
             _ => None,
         }
@@ -313,6 +318,10 @@ impl ReportableError for MetadataObjectWriteError {
                 "Add adtcore:description=\"...\" to the root element and write again. A newly created shell stores no description, so the document `object xml` returns has none, and SAP refuses to save without one."
                     .to_owned()
             }
+            Self::MessageClassUnreadable(_) => format!(
+                "The object was not changed. The usual cause is a message text longer than {} characters; a raw & or < in a text is another (write &amp; and &lt;). `fractal message set` checks both and writes only the messages you name.",
+                super::message_class::TEXT_MAX
+            ),
             Self::Read { .. } => {
                 "The write may have been applied. Read the object before writing again, so a retry does not overwrite a change that landed."
                     .to_owned()
@@ -737,6 +746,10 @@ async fn write_locked_xml(
     if reports_a_missing_description(&error) {
         return Err(MetadataObjectWriteError::DescriptionMissing(error));
     }
+    if object_type == MetadataAdtObjectType::MessageClass && reports_an_unreadable_document(&error)
+    {
+        return Err(MetadataObjectWriteError::MessageClassUnreadable(error));
+    }
     let refusal = explain_refusal(
         sap,
         &identity.object_uri,
@@ -761,6 +774,19 @@ fn reports_a_missing_description(error: &SapClientError) -> bool {
         error,
         SapClientError::Http { message, .. }
             if message.to_ascii_lowercase().contains("description is missing")
+    )
+}
+
+/// Whether SAP could not deserialize the document at all.
+///
+/// Seen live as a 400 naming `ST_ADT_MESSAGE_CLASS` for a text over 73
+/// characters, and as "System expected end of element" for a raw `&`.
+fn reports_an_unreadable_document(error: &SapClientError) -> bool {
+    matches!(
+        error,
+        SapClientError::Http { status, message, .. }
+            if status.as_u16() == 400 && (message.contains("ST_ADT_MESSAGE_CLASS")
+                || message.contains("System expected"))
     )
 }
 

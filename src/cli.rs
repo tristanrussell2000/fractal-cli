@@ -51,6 +51,18 @@ pub enum Command {
     },
     /// Run a complete `OpenSQL` SELECT statement.
     Query(QueryArgs),
+    /// Read and change the messages of a message class (MSAG), one by one.
+    ///
+    ///     fractal message list ZSAMPLE_MESSAGES
+    ///     fractal message set ZSAMPLE_MESSAGES --message '012=Order &1 is locked by &2'
+    ///
+    /// A write names only the messages it changes; every other message is left
+    /// alone. Messages are live as soon as they are written: there is nothing
+    /// to activate.
+    Message {
+        #[command(subcommand)]
+        command: MessageCommand,
+    },
     /// Probes used while building a feature. Not a supported surface.
     #[command(hide = true)]
     Internal {
@@ -191,6 +203,43 @@ pub struct SelfUpdateArgs {
     /// The release to install instead of the latest, such as 0.13.0; may be older.
     #[arg(long, value_name = "VERSION")]
     pub(crate) to: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MessageCommand {
+    /// List a class's messages: number, text, whether it is self-explanatory,
+    /// and whether it has a long text.
+    List(MessageListArgs),
+    /// Add or change messages. A new message is self-explanatory unless
+    /// --self-explanatory says otherwise; an existing one keeps its flag.
+    ///
+    /// Refused when a text is longer than 73 characters, and when the write
+    /// would delete a long text (SAP deletes one on a self-explanatory message,
+    /// and on any message without an active English version of it).
+    Set(MessageSetArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct MessageListArgs {
+    /// Message class name.
+    pub(crate) name: String,
+}
+
+#[derive(Debug, Args)]
+pub struct MessageSetArgs {
+    /// Message class name, which must be inside a configured customer namespace.
+    pub(crate) name: String,
+    /// One message, as NNN=TEXT, such as `012=Order &1 is locked`. Repeat for more.
+    #[arg(long = "message", value_name = "NNN=TEXT")]
+    pub(crate) messages: Vec<String>,
+    /// Whether a message is self-explanatory (has no long text), as
+    /// NNN=true|false. Repeat for more. On its own it changes only the flag.
+    #[arg(long = "self-explanatory", value_name = "NNN=true|false")]
+    pub(crate) self_explanatory: Vec<String>,
+    /// Parent transport request. Required unless the class is in a local
+    /// ($) package.
+    #[arg(long)]
+    pub(crate) transport: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -881,8 +930,9 @@ pub enum EditCommand {
     Patch(EditSourcePatchArgs),
     /// Replace complete source and save it inactive. Does not activate.
     Set(EditSourceSetArgs),
-    /// Replace the complete XML of an object that has no source, such as DTEL
-    /// or DOMA. Read it first with `object xml`.
+    /// Replace the complete XML of an object that has no source: DTEL, DOMA,
+    /// TTYP, MSAG or SRVB. Read it first with `object xml`. For a message
+    /// class's messages, `fractal message set` is simpler and safer.
     SetXml(EditXmlSetArgs),
     /// Run SAP's syntax checker against a stored source version.
     Check(EditSourceCheckArgs),
@@ -1152,7 +1202,7 @@ pub struct EditSourceSetArgs {
 
 #[derive(Debug, Args)]
 pub struct EditXmlSetArgs {
-    /// Metadata object type: DTEL or DOMA.
+    /// Metadata object type: DTEL, DOMA, TTYP, MSAG or SRVB.
     #[arg(long = "type")]
     pub(crate) object_type: String,
     /// ABAP repository object name.

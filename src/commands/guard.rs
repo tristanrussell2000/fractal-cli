@@ -37,6 +37,7 @@ pub(super) const ASKED: &[&str] = &[
     "fractal edit create",
     "fractal edit set",
     "fractal edit set-xml",
+    "fractal message set",
     "fractal edit patch",
     "fractal edit activate",
     "fractal edit discard",

@@ -173,6 +173,7 @@ fractal table      data | metadata | set | insert | remove
 fractal query      <complete SELECT, or - for stdin>
 fractal transport  list | show | create
 fractal edit       create | read | patch | set | set-xml | check | inactive | activate | discard
+fractal message    list | set
 fractal binding    show | publish | unpublish | get
 fractal delete     <one destructive verb, kept out of `edit` on purpose>
 fractal journal    list | show | clear
@@ -185,6 +186,16 @@ fractal self       check | update
 ```
 
 Every command and subcommand accepts `--help`.
+
+A message class's messages are read with `fractal message list ZSAMPLE_MESSAGES` and changed with
+`fractal message set ZSAMPLE_MESSAGES --message '012=Order &1 is locked by &2'` (repeat
+`--message` for more, and `--self-explanatory 012=false` for a message that will get a long text).
+Only the messages named are written, and they are live at once: there is nothing to activate. A
+text longer than 73 characters is refused before anything is sent, and so is a write that would
+delete a message's long text, which SAP does to a self-explanatory message and to any message
+without an active English long text. A class in a transportable package needs `--transport`, since
+without one SAP writes the messages and records them in no request. These writes are not in the
+journal, so `fractal undo` cannot reverse them.
 
 When a `class-run` or a published service fails with a bare HTTP 500, the short dump is the
 explanation. `fractal dump show --latest` reads your newest one: the runtime error, the source URI

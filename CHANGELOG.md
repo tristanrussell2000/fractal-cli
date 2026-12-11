@@ -2,7 +2,26 @@
 
 ## Unreleased
 
+### Added
+
+- **`fractal message list <CLASS>`** lists a message class's messages: number, text, whether each
+  is self-explanatory, and whether it has a long text.
+- **`fractal message set <CLASS> --message NNN=TEXT …`** adds and changes messages, leaving every
+  other message alone; `--self-explanatory NNN=true|false` sets the flag, on its own or with a new
+  text. Refused before anything is sent: a text over 73 characters
+  (`message_text_too_long`), a flag-only change to a message that does not exist, and a write that
+  would delete a long text (`message_long_text_at_risk`). A class outside a local package needs
+  `--transport` (`message_class_transport_required`). The result is read back and any message that
+  did not land is reported (`message_class_write_not_applied`). Not journalled.
+- `fractal guard` asks before `fractal message set`.
+
 ### Fixed
+
+- `edit set-xml --type MSAG` refused by SAP for a text over 73 characters, or a raw `&` or `<`, now
+  says so (`edit_xml_message_class_unreadable`) instead of naming SAP's transformation. Its help
+  lists every metadata type it accepts.
+- Message classes are created and written with the media type SAP serves,
+  `application/vnd.sap.adt.mc.messageclass+xml`.
 
 - Two `fractal table set | insert | remove` commands by the same SAP user no longer fail each other
   with a 403 when they run at the same time. The second waits for the first (saying so on stderr)
