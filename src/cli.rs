@@ -44,7 +44,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ObjectCommand,
     },
-    /// Read data from SAP tables and views.
+    /// Read rows of tables and views, and insert, change or remove rows of customer tables.
     Table {
         #[command(subcommand)]
         command: TableCommand,
@@ -165,7 +165,7 @@ pub enum Command {
     /// active version: staged changes are not checked until activated.
     #[command(verbatim_doc_comment)]
     Atc(AtcArgs),
-    /// Read and safely edit supported source-based repository objects.
+    /// Create, read, change and activate repository objects: their source, or the XML of those without.
     Edit {
         #[command(subcommand)]
         command: EditCommand,

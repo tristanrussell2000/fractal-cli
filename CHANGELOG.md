@@ -17,6 +17,8 @@
 
 ### Fixed
 
+- `fractal table` and `fractal edit` say in their headlines what they can change: table rows, and
+  objects without source as well as source.
 - **Fractal logs off every SAP session it made stateful** when a command ends, including on Ctrl-C
   (exit code 130). An ADT lock lives as long as its session, and each locking command used to leave
   its session, and any lock a failure stranded in it, open for SAP's session timeout (30 minutes by
