@@ -4,7 +4,10 @@ use serde::Serialize;
 
 use crate::{
     cli::TableSetArgs,
-    commands::connect,
+    commands::{
+        connect,
+        dry_run::{ToWrite, announce},
+    },
     output::{OutputFormat, print_json},
     reported::Reported,
 };
@@ -21,6 +24,27 @@ use fractal::sap::table_write::{FieldValue, TableWriteRequest, WriteMode, write_
 #[error("{text} is not FIELD=VALUE")]
 pub struct MalformedAssignment {
     text: String,
+}
+
+/// A table write that named neither `--execute` nor `--dry-run`.
+///
+/// There is no default: a write that silently rolled back once passed for a
+/// write in a script that checked only the exit code.
+#[derive(Debug, thiserror::Error)]
+#[error("a table write needs --execute to commit or --dry-run to roll back")]
+pub struct WriteModeRequired;
+
+impl ReportableError for WriteModeRequired {
+    fn code(&self) -> &'static str {
+        "table_write_mode_required"
+    }
+
+    fn hint(&self) -> Option<String> {
+        Some(
+            "Nothing was sent. Pass --dry-run to see what would change, or --execute to commit it."
+                .to_owned(),
+        )
+    }
 }
 
 impl ReportableError for MalformedAssignment {
@@ -69,15 +93,14 @@ pub async fn table_set(
     args: &TableSetArgs,
     operation: RowOperation,
 ) -> Result<TableSetOutput, Reported> {
+    let mode = match (args.execute, args.dry_run) {
+        (true, _) => WriteMode::Execute,
+        (false, true) => WriteMode::DryRun,
+        (false, false) => return Err(WriteModeRequired.into()),
+    };
     let keys = parse_all(&args.keys)?;
     let sets = parse_all(&args.sets)?;
     let (profile_name, profile, mut client) = connect(explicit_profile).await?;
-
-    let mode = if args.execute {
-        WriteMode::Execute
-    } else {
-        WriteMode::DryRun
-    };
     let request = build_request(
         operation,
         args.name.clone(),
@@ -98,7 +121,7 @@ pub async fn table_set(
     )
     .await?;
 
-    let next_step = (!args.execute && outcome.envelope.status == "would_apply").then(|| {
+    let next_step = (args.dry_run && outcome.envelope.status == "would_apply").then(|| {
         format!(
             "fractal table {} {} {} --execute",
             match operation {
@@ -127,7 +150,7 @@ pub async fn table_set(
         },
         table: outcome.table,
         delivery_class: outcome.delivery_class,
-        dry_run: !args.execute,
+        dry_run: args.dry_run,
         status: outcome.envelope.status,
         rows_affected: outcome.envelope.rows,
         detail: outcome.envelope.detail,
@@ -255,6 +278,7 @@ fn parse_all(values: &[String]) -> Result<Vec<FieldValue>, Reported> {
 }
 
 pub fn print_table_set(result: &TableSetOutput, output: OutputFormat) {
+    announce(result.dry_run, ToWrite::AddExecute);
     if matches!(output, OutputFormat::Json) {
         print_json(result);
         return;
@@ -284,6 +308,42 @@ pub fn print_table_set(result: &TableSetOutput, output: OutputFormat) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::{Cli, Command, TableCommand};
+    use clap::Parser;
+
+    fn insert_args(flags: &[&str]) -> Result<TableSetArgs, clap::Error> {
+        let argv = ["fractal", "table", "insert", "ZSAMPLE", "--set", "ID=1"]
+            .into_iter()
+            .chain(flags.iter().copied());
+        match Cli::try_parse_from(argv)?.command {
+            Command::Table {
+                command: TableCommand::Insert(args),
+            } => Ok(args),
+            other => panic!("parsed as {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_naming_neither_mode_is_refused_before_connecting() {
+        // A profile that does not exist: reaching the connection would fail
+        // with a different code.
+        let error = table_set(
+            Some("no-such-profile"),
+            &insert_args(&[]).unwrap(),
+            RowOperation::Insert,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), "table_write_mode_required");
+        assert!(error.hint().unwrap().contains("--dry-run"));
+    }
+
+    #[test]
+    fn a_write_cannot_both_commit_and_roll_back() {
+        assert!(insert_args(&["--execute", "--dry-run"]).is_err());
+        assert!(insert_args(&["--dry-run"]).unwrap().dry_run);
+        assert!(insert_args(&["--execute"]).unwrap().execute);
+    }
 
     #[test]
     fn an_insert_will_not_take_a_key_flag() {

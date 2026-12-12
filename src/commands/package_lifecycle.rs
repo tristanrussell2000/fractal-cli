@@ -1,6 +1,9 @@
 use serde::Serialize;
 
-use super::connect;
+use super::{
+    connect,
+    dry_run::{ToWrite, announce},
+};
 use crate::{
     cli::{ObjectDeleteArgs, PackageCreateArgs},
     output::{OutputFormat, print_json},
@@ -125,6 +128,7 @@ pub async fn package_delete(
 }
 
 pub fn print_package_delete(result: &PackageDeleteOutput, output: OutputFormat) {
+    announce(result.dry_run, ToWrite::DropDryRun);
     if matches!(output, OutputFormat::Json) {
         print_json(result);
         return;

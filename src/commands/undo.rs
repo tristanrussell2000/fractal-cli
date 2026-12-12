@@ -9,7 +9,10 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use super::connect;
+use super::{
+    connect,
+    dry_run::{ToWrite, announce},
+};
 use crate::{
     cli::UndoArgs,
     output::{OutputFormat, print_json},
@@ -512,6 +515,11 @@ fn content_paths(plan: &UndoPlan, blobs: &BlobStore) -> Vec<UndoContentPath> {
 }
 
 pub fn print_object_undo(result: &UndoOutput, output: OutputFormat) {
+    let dry_run = match result {
+        UndoOutput::Activation(activation) => activation.dry_run,
+        UndoOutput::TableRow(row) => row.dry_run,
+    };
+    announce(dry_run, ToWrite::DropDryRun);
     if matches!(output, OutputFormat::Json) {
         print_json(result);
         return;

@@ -856,9 +856,12 @@ pub struct TableSetArgs {
     /// One field to change, as FIELD=VALUE. Repeat for more.
     #[arg(long = "set", value_name = "FIELD=VALUE")]
     pub(crate) sets: Vec<String>,
-    /// Commit the change. Without this the statement runs and is rolled back.
-    #[arg(long)]
+    /// Commit the change. One of --execute and --dry-run is required.
+    #[arg(long, conflicts_with = "dry_run")]
     pub(crate) execute: bool,
+    /// Run the statement and roll it back: show what would change, write nothing.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
     /// Change request or task to record a customizing change in. Required for a
     /// delivery-class C or G table, ignored for an application table.
     #[arg(long)]

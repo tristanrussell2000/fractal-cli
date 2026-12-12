@@ -18,6 +18,7 @@ use thiserror::Error;
 
 use crate::{
     cli::{GuardHarnessArg, GuardInstallArgs},
+    commands::dry_run::{ToWrite, announce},
     output::{OutputFormat, print_json},
     reported::Reported,
 };
@@ -190,6 +191,7 @@ pub fn guard_install(args: &GuardInstallArgs) -> Result<GuardInstallResult, Repo
 }
 
 pub fn print_guard_install(result: &GuardInstallResult, output: OutputFormat) {
+    announce(result.dry_run, ToWrite::DropDryRun);
     if matches!(output, OutputFormat::Json) {
         print_json(result);
         return;

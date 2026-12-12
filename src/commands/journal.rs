@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
+use crate::commands::dry_run::{ToWrite, announce};
 use crate::commands::tabular::{plain_column, render_grid};
 use crate::{
     cli::{JournalClearArgs, JournalListArgs, JournalShowArgs},
@@ -565,6 +566,7 @@ pub fn print_journal_show(result: &JournalShowOutput, output: OutputFormat) {
 }
 
 pub fn print_journal_clear(result: &JournalClearOutput, output: OutputFormat) {
+    announce(result.dry_run, ToWrite::DropDryRun);
     if matches!(output, OutputFormat::Json) {
         print_json(result);
         return;

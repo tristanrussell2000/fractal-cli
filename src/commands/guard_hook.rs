@@ -127,7 +127,7 @@ fn what_it_changes(rule: &str) -> &'static str {
             "downloads a Fractal release's installer from GitHub and runs it over this copy of Fractal"
         }
         "fractal table set" | "fractal table insert" | "fractal table remove" => {
-            "changes rows of a SAP table, committed with --execute and rolled back otherwise"
+            "changes rows of a SAP table, committed with --execute and rolled back with --dry-run"
         }
         "fractal test" => "runs ABAP Unit tests in SAP, and dangerous tests may change data",
         "fractal internal class-run" => {
@@ -291,9 +291,9 @@ mod tests {
                 "fractal table set ZSAMPLE --key ID=1 --set NOTE=x --execute",
                 "rows of a SAP table",
             ),
-            // The default dry run too: a prefix rule cannot see --execute.
+            // The dry run too: a prefix rule cannot see --execute.
             (
-                "fractal table insert ZSAMPLE --set ID=1",
+                "fractal table insert ZSAMPLE --set ID=1 --dry-run",
                 "rows of a SAP table",
             ),
             (

@@ -15,8 +15,17 @@
   did not land is reported (`message_class_write_not_applied`). Not journalled.
 - `fractal guard` asks before `fractal message set`.
 
+### Changed
+
+- **`table set | insert | remove` need `--execute` or `--dry-run`.** There is no default any more:
+  with neither, nothing is sent and the command fails with `table_write_mode_required`. A silent
+  default dry run exits 0, which a script could take for a write.
+
 ### Fixed
 
+- Every dry run says so on stderr ("dry run: nothing was written", and how to write), where it is
+  seen even when stdout is captured. `binding publish` reports `dry_run` in its JSON like every
+  other command that can dry-run.
 - A `query` or `table data --where` with a clause over 255 characters on one line, such as a long
   `IN` list or `LIKE … OR` chain, runs instead of failing with an unrelated SAP refusal ("Only one
   SELECT statement is allowed", a literal "longer than 255 characters", a grammar error). Fractal

@@ -4,7 +4,11 @@ use serde::Serialize;
 
 use fractal::journal::recorder::Journal;
 
-use super::{connect, edit_object_identity::EditObjectIdentityOutput};
+use super::{
+    connect,
+    dry_run::{ToWrite, announce},
+    edit_object_identity::EditObjectIdentityOutput,
+};
 use crate::{
     cli::ObjectDeleteArgs,
     output::{OutputFormat, print_json},
@@ -117,6 +121,7 @@ pub async fn object_delete(
 }
 
 pub fn print_object_delete(result: &EditObjectDeleteOutput, output: OutputFormat) {
+    announce(result.dry_run, ToWrite::DropDryRun);
     if matches!(output, OutputFormat::Json) {
         print_json(result);
         return;

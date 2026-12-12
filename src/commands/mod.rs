@@ -1,6 +1,7 @@
 pub mod atc;
 pub mod auth;
 pub mod binding;
+pub mod dry_run;
 pub mod dump;
 pub mod edit_activate;
 pub mod edit_check;

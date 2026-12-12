@@ -2,7 +2,10 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use super::connect;
+use super::{
+    connect,
+    dry_run::{ToWrite, announce},
+};
 use crate::{
     cli::{BindingGetArgs, BindingPublishArgs, BindingShowArgs},
     output::{OutputFormat, print_json},
@@ -168,6 +171,7 @@ pub struct BindingPublishOutput {
     status: String,
     /// Whether anything was sent to SAP.
     sent: bool,
+    dry_run: bool,
     name: String,
     object_uri: String,
     odata_version: &'static str,
@@ -208,6 +212,7 @@ fn map_publish_result(profile: String, result: PublishResult) -> BindingPublishO
         operation: result.operation.as_str(),
         status,
         sent: result.status == PublishStatus::Verified,
+        dry_run: result.status == PublishStatus::WouldSend,
         name: result.name,
         object_uri: result.object_uri,
         odata_version: result.protocol.as_str(),
@@ -218,6 +223,7 @@ fn map_publish_result(profile: String, result: PublishResult) -> BindingPublishO
 }
 
 pub fn print_binding_publish(result: &BindingPublishOutput, output: OutputFormat) {
+    announce(result.dry_run, ToWrite::DropDryRun);
     if matches!(output, OutputFormat::Json) {
         print_json(result);
         return;

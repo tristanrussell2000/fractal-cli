@@ -6,7 +6,9 @@ use thiserror::Error;
 use fractal::reportable_error::ReportableError;
 
 use super::{
-    edit_lock_warning::still_locked_warning, edit_object_identity::EditObjectIdentityOutput,
+    dry_run::{ToWrite, announce},
+    edit_lock_warning::still_locked_warning,
+    edit_object_identity::EditObjectIdentityOutput,
     staged_edit_policy,
 };
 use crate::{
@@ -100,6 +102,7 @@ pub async fn edit_source_set(
 }
 
 pub fn print_edit_source_set(result: &EditSourceSetOutput, output: OutputFormat) {
+    announce(result.dry_run, ToWrite::DropDryRun);
     if matches!(output, OutputFormat::Json) {
         print_json(result);
         return;

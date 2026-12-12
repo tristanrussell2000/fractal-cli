@@ -3,7 +3,9 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use super::{
-    edit_lock_warning::still_locked_warning, edit_object_identity::EditObjectIdentityOutput,
+    dry_run::{ToWrite, announce},
+    edit_lock_warning::still_locked_warning,
+    edit_object_identity::EditObjectIdentityOutput,
 };
 use crate::{
     cli::EditSourcePatchArgs,
@@ -84,6 +86,7 @@ pub async fn edit_source_patch(
 }
 
 pub fn print_edit_source_patch(result: &EditSourcePatchOutput, output: OutputFormat) {
+    announce(result.dry_run, ToWrite::DropDryRun);
     if matches!(output, OutputFormat::Json) {
         print_json(result);
         return;
