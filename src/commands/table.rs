@@ -214,7 +214,7 @@ pub fn print_table_data(result: &TableDataResultOutput, output: OutputFormat) {
         return;
     }
 
-    print!("{}", render_table_data_readable(result));
+    out!("{}", render_table_data_readable(result));
 }
 
 pub fn print_table_metadata(result: &TableMetadataResultOutput, output: OutputFormat) {
@@ -223,7 +223,7 @@ pub fn print_table_metadata(result: &TableMetadataResultOutput, output: OutputFo
         return;
     }
 
-    print!("{}", render_table_metadata_readable(result));
+    out!("{}", render_table_metadata_readable(result));
 }
 
 fn render_table_data_readable(result: &TableDataResultOutput) -> String {

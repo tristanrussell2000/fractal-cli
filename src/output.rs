@@ -1,9 +1,49 @@
-use std::future::Future;
+use std::{
+    future::Future,
+    io::{ErrorKind, Write as _},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use clap::ValueEnum;
 use serde::Serialize;
 
 use crate::reported::Reported;
+
+/// Set once stdout can no longer be written, so the rest of the output is
+/// dropped rather than failing again.
+static STDOUT_CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// Writes to stdout. A reader that has gone, such as `head`, ends the output
+/// quietly: `print!` would panic, and the panic would skip the SAP logoff at
+/// the end of `main`. Any other write failure is said once on stderr.
+pub fn write_stdout(text: std::fmt::Arguments<'_>) {
+    if STDOUT_CLOSED.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Err(error) = std::io::stdout().lock().write_fmt(text) {
+        STDOUT_CLOSED.store(true, Ordering::Relaxed);
+        if error.kind() != ErrorKind::BrokenPipe {
+            eprintln!("could not write the output: {error}");
+        }
+    }
+}
+
+/// `print!` through [`write_stdout`].
+macro_rules! out {
+    ($($arg:tt)*) => {
+        $crate::output::write_stdout(format_args!($($arg)*))
+    };
+}
+
+/// `println!` through [`write_stdout`].
+macro_rules! outln {
+    () => {
+        $crate::output::write_stdout(format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::output::write_stdout(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum OutputFormat {
@@ -90,7 +130,7 @@ where
 }
 
 pub fn print_json<T: Serialize>(result: &T) {
-    println!(
+    outln!(
         "{}",
         serde_json::to_string_pretty(result).expect("result serializes")
     );

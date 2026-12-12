@@ -227,7 +227,7 @@ pub fn print_guard_install(result: &GuardInstallResult, output: OutputFormat) {
             "no change needed"
         }
     );
-    print!("{rendered}");
+    out!("{rendered}");
 }
 
 /// Codex has no declarative allow/deny list. Its permission layer is a hook

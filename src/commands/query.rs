@@ -116,7 +116,7 @@ pub fn print_query(result: &QueryResultOutput, output: OutputFormat) {
         return;
     }
 
-    print!("{}", render_query_readable(result));
+    out!("{}", render_query_readable(result));
 }
 
 fn render_query_readable(result: &QueryResultOutput) -> String {

@@ -99,7 +99,7 @@ pub fn print_edit_inactive(result: &EditInactiveOutput, output: OutputFormat) {
         print_json(result);
         return;
     }
-    print!("{}", render(result));
+    out!("{}", render(result));
 }
 
 fn render(result: &EditInactiveOutput) -> String {

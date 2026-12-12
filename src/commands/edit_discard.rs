@@ -80,7 +80,7 @@ pub fn print_edit_source_discard(result: &EditSourceDiscardOutput, output: Outpu
         print_json(result);
         return;
     }
-    print!("{}", render_source_discard_readable(result));
+    out!("{}", render_source_discard_readable(result));
 }
 
 fn map_source_discard_result(

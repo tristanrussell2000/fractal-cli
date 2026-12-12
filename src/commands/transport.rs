@@ -139,7 +139,7 @@ pub fn print_transport_create(result: &TransportCreateOutput, output: OutputForm
         let _ = writeln!(readable, "warning: {warning}");
     }
     let _ = writeln!(readable, "next: {}", result.next_step);
-    print!("{readable}");
+    out!("{readable}");
 }
 
 fn map_created_request(profile: String, created: CreatedTransportRequest) -> TransportCreateOutput {
@@ -292,7 +292,7 @@ pub fn print_transport_show(result: &TransportShowOutput, output: OutputFormat) 
         print_json(result);
         return;
     }
-    print!("{}", render_transport_show_readable(result));
+    out!("{}", render_transport_show_readable(result));
 }
 
 fn render_transport_show_readable(result: &TransportShowOutput) -> String {
@@ -341,7 +341,7 @@ pub fn print_transport_list(result: &TransportListOutput, output: OutputFormat) 
         print_json(result);
         return;
     }
-    print!("{}", render_transport_list_readable(result));
+    out!("{}", render_transport_list_readable(result));
 }
 
 fn map_request(request: TransportRequest) -> TransportRequestOutput {

@@ -107,7 +107,7 @@ pub fn print_edit_source_set(result: &EditSourceSetOutput, output: OutputFormat)
         print_json(result);
         return;
     }
-    print!("{}", render_edit_source_set_readable(result));
+    out!("{}", render_edit_source_set_readable(result));
 }
 
 /// A failure reading the replacement source the caller supplied.

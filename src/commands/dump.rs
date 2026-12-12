@@ -108,7 +108,7 @@ pub fn print_dump_list(result: &DumpListOutput, output: OutputFormat) {
         print_json(result);
         return;
     }
-    print!("{}", render_list(result));
+    out!("{}", render_list(result));
 }
 
 fn render_list(result: &DumpListOutput) -> String {
@@ -154,7 +154,7 @@ pub fn print_dump_show(result: &DumpShowOutput, output: OutputFormat) {
         print_json(result);
         return;
     }
-    print!("{}", render_show(&result.dump));
+    out!("{}", render_show(&result.dump));
 }
 
 fn render_show(dump: &DumpDetail) -> String {

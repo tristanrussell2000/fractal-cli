@@ -135,7 +135,7 @@ pub fn print_edit_object_create(result: &EditObjectCreateOutput, output: OutputF
         print_json(result);
         return;
     }
-    print!("{}", render_object_create_readable(result));
+    out!("{}", render_object_create_readable(result));
 }
 
 fn map_object_creation_result(

@@ -41,8 +41,11 @@ pub fn print_class_run(result: &ClassRunOutput, output: OutputFormat) {
         return;
     }
 
-    print!(
+    out!(
         "{} ran in {} ms, {} bytes of output\n\n{}",
-        result.class_name, result.elapsed_ms, result.output_bytes, result.output
+        result.class_name,
+        result.elapsed_ms,
+        result.output_bytes,
+        result.output
     );
 }

@@ -109,7 +109,7 @@ pub fn print_binding_show(result: &BindingShowOutput, output: OutputFormat) {
             "\nNote: the binding's own flag says published={flag}, which disagrees with the registration above."
         );
     }
-    print!("{text}");
+    out!("{text}");
 }
 
 fn write_service(text: &mut String, service: &ServiceOutput) {
@@ -254,7 +254,7 @@ pub fn print_binding_publish(result: &BindingPublishOutput, output: OutputFormat
         let _ = writeln!(text, "SAP: {}", message.short_text);
     }
     write_service(&mut text, &result.service);
-    print!("{text}");
+    out!("{text}");
 }
 
 #[derive(Debug, Serialize)]
@@ -316,5 +316,5 @@ pub fn print_binding_get(result: &BindingGetOutput, output: OutputFormat) {
         print_json(result);
         return;
     }
-    println!("{}", result.raw_body);
+    outln!("{}", result.raw_body);
 }

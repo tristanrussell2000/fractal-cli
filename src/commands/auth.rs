@@ -610,7 +610,7 @@ pub fn print_auth_password(result: &AuthPasswordResult, output: OutputFormat) {
         print_json(result);
         return;
     }
-    print!("{}", render_auth_password_readable(result));
+    out!("{}", render_auth_password_readable(result));
 }
 
 fn render_auth_password_readable(result: &AuthPasswordResult) -> String {
@@ -683,7 +683,7 @@ pub fn print_auth_login(result: &AuthLoginResult, output: OutputFormat) {
         return;
     }
 
-    print!("{}", render_auth_login_readable(result));
+    out!("{}", render_auth_login_readable(result));
 }
 
 fn render_auth_login_readable(result: &AuthLoginResult) -> String {
@@ -705,7 +705,7 @@ pub fn print_auth_list(result: &AuthListResult, output: OutputFormat) {
         return;
     }
 
-    print!("{}", render_auth_list_readable(result));
+    out!("{}", render_auth_list_readable(result));
 }
 
 fn render_auth_list_readable(result: &AuthListResult) -> String {
@@ -787,7 +787,7 @@ pub fn print_auth_set(result: &AuthSetResult, output: OutputFormat) {
         return;
     }
 
-    print!("{}", render_auth_set_readable(result));
+    out!("{}", render_auth_set_readable(result));
 }
 
 fn render_auth_set_readable(result: &AuthSetResult) -> String {
@@ -831,7 +831,7 @@ pub fn print_auth_remove(result: &AuthRemoveResult, output: OutputFormat) {
         return;
     }
 
-    print!("{}", render_auth_remove_readable(result));
+    out!("{}", render_auth_remove_readable(result));
 }
 
 fn render_auth_remove_readable(result: &AuthRemoveResult) -> String {

@@ -468,7 +468,7 @@ pub fn print_journal_list(result: &JournalListOutput, output: OutputFormat) {
             }
         );
     }
-    print!("{rendered}");
+    out!("{rendered}");
 }
 
 /// A table write as two grids: the row it addressed, and what changed.
@@ -562,7 +562,7 @@ pub fn print_journal_show(result: &JournalShowOutput, output: OutputFormat) {
             let _ = writeln!(rendered, "  ! {warning}");
         }
     }
-    print!("{rendered}");
+    out!("{rendered}");
 }
 
 pub fn print_journal_clear(result: &JournalClearOutput, output: OutputFormat) {
@@ -595,7 +595,7 @@ pub fn print_journal_clear(result: &JournalClearOutput, output: OutputFormat) {
             "ies"
         }
     );
-    print!("{rendered}");
+    out!("{rendered}");
 }
 
 #[cfg(test)]

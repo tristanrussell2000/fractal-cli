@@ -42,27 +42,30 @@ pub fn print_system_list(result: &SystemListResult, output: OutputFormat) {
         return;
     }
 
-    println!("config: {}", result.config_path);
+    outln!("config: {}", result.config_path);
     match &result.default_profile {
-        Some(profile) => println!("default profile: {profile}"),
-        None => println!("default profile: (none)"),
+        Some(profile) => outln!("default profile: {profile}"),
+        None => outln!("default profile: (none)"),
     }
 
     if result.profiles.is_empty() {
-        println!("profiles: (none)");
+        outln!("profiles: (none)");
         return;
     }
 
-    println!("profiles:");
+    outln!("profiles:");
     for profile in &result.profiles {
         let marker = if result.default_profile.as_deref() == Some(profile.name.as_str()) {
             "*"
         } else {
             " "
         };
-        println!(
+        outln!(
             "  {marker} {} — {} client {} user {}",
-            profile.name, profile.base_url, profile.client, profile.username
+            profile.name,
+            profile.base_url,
+            profile.client,
+            profile.username
         );
     }
 }
@@ -73,10 +76,10 @@ pub fn print_system_test(result: &SystemTestResult, output: OutputFormat) {
         return;
     }
 
-    println!("profile: {}", result.profile);
-    println!("url: {}", result.base_url);
-    println!("status: {}", result.status);
-    println!(
+    outln!("profile: {}", result.profile);
+    outln!("url: {}", result.base_url);
+    outln!("status: {}", result.status);
+    outln!(
         "csrf token: {}",
         if result.csrf_token_received {
             "received"
@@ -84,7 +87,7 @@ pub fn print_system_test(result: &SystemTestResult, output: OutputFormat) {
             "not received"
         }
     );
-    println!("{}", result.message);
+    outln!("{}", result.message);
 }
 
 pub fn system_list() -> Result<SystemListResult, Reported> {

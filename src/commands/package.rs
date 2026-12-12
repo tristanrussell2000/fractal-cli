@@ -166,7 +166,7 @@ pub fn print_package_tree(result: &PackageTreeResultOutput, output: OutputFormat
         return;
     }
 
-    print!("{}", render_package_tree_readable(result));
+    out!("{}", render_package_tree_readable(result));
 }
 
 fn render_package_tree_readable(result: &PackageTreeResultOutput) -> String {
@@ -242,7 +242,7 @@ pub fn print_package_items(result: &PackageItemsResultOutput, output: OutputForm
         return;
     }
 
-    print!("{}", render_package_items_readable(result));
+    out!("{}", render_package_items_readable(result));
 }
 
 fn render_package_items_readable(result: &PackageItemsResultOutput) -> String {

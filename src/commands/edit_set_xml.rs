@@ -125,5 +125,5 @@ pub fn print_edit_xml_set(result: &EditXmlSetOutput, output: OutputFormat) {
     if let Some(warning) = &result.warning {
         let _ = writeln!(readable, "warning: {warning}");
     }
-    print!("{readable}");
+    out!("{readable}");
 }

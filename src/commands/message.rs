@@ -177,7 +177,7 @@ pub fn print_message_list(result: &MessageListOutput, output: OutputFormat) {
         };
         let _ = writeln!(readable, "{}  {}{marks}", message.number, message.text);
     }
-    print!("{readable}");
+    out!("{readable}");
 }
 
 pub fn print_message_set(result: &MessageSetOutput, output: OutputFormat) {
@@ -205,7 +205,7 @@ pub fn print_message_set(result: &MessageSetOutput, output: OutputFormat) {
     if let Some(warning) = &result.warning {
         let _ = writeln!(readable, "warning: {warning}");
     }
-    print!("{readable}");
+    out!("{readable}");
 }
 
 #[cfg(test)]

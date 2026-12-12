@@ -56,7 +56,7 @@ pub fn print_edit_source_read(result: &EditSourceReadOutput, output: OutputForma
         return;
     }
 
-    print!("{}", render_edit_source_readable(result));
+    out!("{}", render_edit_source_readable(result));
 }
 
 fn map_edit_source_read_result(

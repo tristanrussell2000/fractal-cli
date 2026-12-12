@@ -61,7 +61,7 @@ pub fn guard_hook(args: &GuardHookArgs) {
     });
 
     if let Some(rendered) = render_decision(&decision) {
-        println!("{rendered}");
+        outln!("{rendered}");
     }
 }
 

@@ -1,6 +1,9 @@
+// First, so its `out!` and `outln!` are in scope in every module after it.
+#[macro_use]
+mod output;
+
 mod cli;
 mod commands;
-mod output;
 mod reported;
 
 use clap::Parser;

@@ -23,6 +23,8 @@ mod adt;
 mod cds_entity;
 #[path = "main/class_run.rs"]
 mod class_run;
+#[path = "main/closed_pipe.rs"]
+mod closed_pipe;
 #[path = "main/ddic_type.rs"]
 mod ddic_type;
 #[path = "main/edit_activation.rs"]

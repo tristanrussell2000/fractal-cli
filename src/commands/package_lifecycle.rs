@@ -62,7 +62,7 @@ pub fn print_package_create(result: &PackageCreateOutput, output: OutputFormat) 
         print_json(result);
         return;
     }
-    println!(
+    outln!(
         "Created package {}{}, confirmed by reading it back.",
         result.name,
         result
@@ -71,7 +71,7 @@ pub fn print_package_create(result: &PackageCreateOutput, output: OutputFormat) 
             .map(|parent| format!(" under {parent}"))
             .unwrap_or_default()
     );
-    println!(
+    outln!(
         "software component: {}  transport layer: {}  transport: {}",
         result.software_component.as_deref().unwrap_or("-"),
         result.transport_layer.as_deref().unwrap_or("-"),
@@ -134,12 +134,12 @@ pub fn print_package_delete(result: &PackageDeleteOutput, output: OutputFormat) 
         return;
     }
     if let Some(warning) = &result.warning {
-        println!("warning: {warning}");
+        outln!("warning: {warning}");
     }
     if result.deleted {
-        println!("Deleted package {}, confirmed gone.", result.name);
+        outln!("Deleted package {}, confirmed gone.", result.name);
     } else {
-        println!(
+        outln!(
             "Dry run: package {} is empty and can be deleted.",
             result.name
         );

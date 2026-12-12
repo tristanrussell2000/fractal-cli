@@ -537,7 +537,7 @@ fn print_table_row_undo(result: &TableRowUndoOutput) {
         .map(|(field, value)| format!("{field}={value}"))
         .collect::<Vec<_>>()
         .join(" ");
-    println!(
+    outln!(
         "{} entry {} on {} {keys}",
         if result.dry_run {
             "would undo"
@@ -547,11 +547,13 @@ fn print_table_row_undo(result: &TableRowUndoOutput) {
         result.entry_id,
         result.table
     );
-    println!("status: {}  rows: {}", result.status, result.rows_affected);
+    outln!("status: {}  rows: {}", result.status, result.rows_affected);
     for restore in &result.restores {
-        println!(
+        outln!(
             "  {}: {} -> {}",
-            restore.field, restore.wrote, restore.restores
+            restore.field,
+            restore.wrote,
+            restore.restores
         );
     }
 }
@@ -597,7 +599,7 @@ fn print_activation_undo(result: &ActivationUndoOutput) {
             .map_or_else(String::new, |include| format!("{include} "));
         let _ = writeln!(rendered, "{include}{}: {}", content.field, content.path);
     }
-    print!("{rendered}");
+    out!("{rendered}");
 }
 
 #[cfg(test)]

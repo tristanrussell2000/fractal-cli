@@ -257,7 +257,7 @@ pub fn print_unit_test(result: &UnitTestOutput, output: OutputFormat) {
         print_json(result);
         return;
     }
-    print!("{}", render(result));
+    out!("{}", render(result));
 }
 
 fn render(result: &UnitTestOutput) -> String {

@@ -92,7 +92,7 @@ pub fn print_edit_source_patch(result: &EditSourcePatchOutput, output: OutputFor
         return;
     }
 
-    print!("{}", render_edit_source_patch_readable(result));
+    out!("{}", render_edit_source_patch_readable(result));
 }
 
 fn map_patch_preview(

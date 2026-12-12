@@ -61,7 +61,7 @@ pub fn print_edit_source_check(result: &EditSourceCheckOutput, output: OutputFor
         print_json(result);
         return;
     }
-    print!("{}", render_source_check_readable(result));
+    out!("{}", render_source_check_readable(result));
 }
 
 fn map_source_check_result(profile: String, result: AdtSourceCheckResult) -> EditSourceCheckOutput {

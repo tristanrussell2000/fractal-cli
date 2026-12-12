@@ -289,19 +289,19 @@ pub fn print_table_set(result: &TableSetOutput, output: OutputFormat) {
     } else {
         result.table.clone()
     };
-    println!("{heading}");
+    outln!("{heading}");
     if let Some(warning) = &result.warning {
-        println!("warning: {warning}");
+        outln!("warning: {warning}");
     }
-    println!("status: {}  rows: {}", result.status, result.rows_affected);
+    outln!("status: {}  rows: {}", result.status, result.rows_affected);
     if !result.detail.is_empty() {
-        println!("detail: {}", result.detail);
+        outln!("detail: {}", result.detail);
     }
     for change in &result.changes {
-        println!("  {}: {} -> {}", change.field, change.before, change.after);
+        outln!("  {}: {} -> {}", change.field, change.before, change.after);
     }
     if let Some(next) = &result.next_step {
-        println!("\nnext: {next}");
+        outln!("\nnext: {next}");
     }
 }
 

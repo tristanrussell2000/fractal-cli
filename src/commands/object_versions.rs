@@ -132,7 +132,7 @@ pub fn print_object_versions(result: &VersionsOutput, output: OutputFormat) {
         print_json(result);
         return;
     }
-    print!("{}", render_versions(result));
+    out!("{}", render_versions(result));
 }
 
 fn render_versions(result: &VersionsOutput) -> String {
@@ -185,12 +185,12 @@ pub fn print_object_version(result: &VersionOutput, output: OutputFormat) {
     }
     if result.identical == Some(true) {
         let against = result.against.as_ref().map_or_else(String::new, label);
-        println!("{} and {against} are identical.", label(&result.version));
+        outln!("{} and {against} are identical.", label(&result.version));
         return;
     }
-    print!("{}", result.content);
+    out!("{}", result.content);
     if !result.content.ends_with('\n') {
-        println!();
+        outln!();
     }
 }
 

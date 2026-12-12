@@ -152,9 +152,9 @@ pub fn print_object_show(result: &ObjectShowOutput, output: OutputFormat) {
     }
 
     match &result.info {
-        ShowInfo::Type(info) => print!("{}", render_object_show_readable(info)),
-        ShowInfo::Structure(info) => print!("{}", render_structure_readable(info)),
-        ShowInfo::Cds(info) => print!("{}", render_cds_readable(info)),
+        ShowInfo::Type(info) => out!("{}", render_object_show_readable(info)),
+        ShowInfo::Structure(info) => out!("{}", render_structure_readable(info)),
+        ShowInfo::Cds(info) => out!("{}", render_cds_readable(info)),
     }
 }
 

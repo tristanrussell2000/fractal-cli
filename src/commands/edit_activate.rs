@@ -333,7 +333,7 @@ pub fn print_group_activate(result: &GroupActivationOutput, output: OutputFormat
     {
         let _ = writeln!(text, "{}: {}", message.severity, message.text);
     }
-    print!("{text}");
+    out!("{text}");
 }
 
 pub fn print_edit_object_activate(result: &EditActivationOutput, output: OutputFormat) {
@@ -341,7 +341,7 @@ pub fn print_edit_object_activate(result: &EditActivationOutput, output: OutputF
         print_json(result);
         return;
     }
-    print!("{}", render_activation_readable(result));
+    out!("{}", render_activation_readable(result));
 }
 
 fn map_source_activation_result(

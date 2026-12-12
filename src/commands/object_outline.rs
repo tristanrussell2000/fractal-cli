@@ -201,7 +201,7 @@ pub fn print_object_outline(result: &OutlineOutput, output: OutputFormat) {
         print_json(result);
         return;
     }
-    print!("{}", render_outline(result));
+    out!("{}", render_outline(result));
 }
 
 fn render_range(range: Option<&LineRange>) -> String {
@@ -309,5 +309,5 @@ pub fn print_object_definition(result: &DefinitionOutput, output: OutputFormat) 
             let _ = writeln!(text, "to:   nothing; there is no name at that position");
         }
     }
-    print!("{text}");
+    out!("{text}");
 }

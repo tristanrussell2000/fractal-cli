@@ -1,2 +1,8 @@
 # ".." keeps clippy's default list; OData is a product name, not code.
 doc-valid-idents = ["..", "OData"]
+
+# A closed pipe makes these panic; `out!` and `outln!` stop quietly instead.
+disallowed-macros = [
+    { path = "std::print", reason = "use out!, which survives a closed pipe" },
+    { path = "std::println", reason = "use outln!, which survives a closed pipe" },
+]

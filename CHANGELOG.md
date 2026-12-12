@@ -23,6 +23,9 @@
 
 ### Fixed
 
+- Output piped into a reader that stops early, such as `| head`, no longer makes Fractal panic
+  (exit 101) and skip logging off its SAP session. The output stops quietly and the command keeps
+  its own exit code.
 - Every dry run says so on stderr ("dry run: nothing was written", and how to write), where it is
   seen even when stdout is captured. `binding publish` reports `dry_run` in its JSON like every
   other command that can dry-run.

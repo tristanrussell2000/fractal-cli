@@ -244,7 +244,7 @@ pub fn print_self_check(result: &SelfCheckOutput, output: OutputFormat) {
     } else {
         text.push_str(": up to date");
     }
-    println!("{text}");
+    outln!("{text}");
 }
 
 pub fn print_self_update(result: &SelfUpdateOutput, output: OutputFormat) {
@@ -261,7 +261,7 @@ pub fn print_self_update(result: &SelfUpdateOutput, output: OutputFormat) {
     } else {
         let _ = write!(text, "fractal {} is up to date", result.from);
     }
-    println!("{text}");
+    outln!("{text}");
 }
 
 #[cfg(test)]

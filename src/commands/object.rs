@@ -402,7 +402,7 @@ pub fn print_object_kinds(result: &ObjectKindsResultOutput, output: OutputFormat
         .max()
         .unwrap_or(0);
     for kind in &result.kinds {
-        println!("{:width$}  {}", kind.kind, kind.description);
+        outln!("{:width$}  {}", kind.kind, kind.description);
     }
 }
 
@@ -412,7 +412,7 @@ pub fn print_object_search(result: &ObjectSearchResultOutput, output: OutputForm
         return;
     }
 
-    print!("{}", render_object_search_readable(result));
+    out!("{}", render_object_search_readable(result));
 }
 
 fn render_object_search_readable(result: &ObjectSearchResultOutput) -> String {
@@ -469,7 +469,7 @@ pub fn print_object_usages(result: &ObjectUsagesResultOutput, output: OutputForm
         return;
     }
 
-    print!("{}", render_object_usages_readable(result));
+    out!("{}", render_object_usages_readable(result));
 }
 
 fn render_object_usages_readable(result: &ObjectUsagesResultOutput) -> String {
@@ -520,9 +520,9 @@ pub fn print_object_info(result: &ObjectInfoResultOutput, output: OutputFormat) 
         return;
     }
 
-    println!("profile: {}", result.profile);
-    println!("uri: {}", result.uri);
-    println!("description: {}", result.description);
+    outln!("profile: {}", result.profile);
+    outln!("uri: {}", result.uri);
+    outln!("description: {}", result.description);
 }
 
 /// One method's lines, found through the outline.
@@ -582,7 +582,7 @@ pub fn print_object_source(result: &ObjectSourceResultOutput, output: OutputForm
         return;
     }
 
-    print!("{}", render_object_source_readable(result));
+    out!("{}", render_object_source_readable(result));
 }
 
 fn render_object_source_readable(result: &ObjectSourceResultOutput) -> String {
@@ -636,7 +636,7 @@ pub fn print_object_xml(result: &ObjectXmlResultOutput, output: OutputFormat) {
         return;
     }
 
-    print!("{}", render_object_xml_readable(result));
+    out!("{}", render_object_xml_readable(result));
 }
 
 fn render_object_xml_readable(result: &ObjectXmlResultOutput) -> String {

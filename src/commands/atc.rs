@@ -72,7 +72,7 @@ pub fn print_atc(result: &AtcOutput, output: OutputFormat) {
         print_json(result);
         return;
     }
-    print!("{}", render(result));
+    out!("{}", render(result));
 }
 
 fn render(result: &AtcOutput) -> String {

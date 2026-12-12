@@ -126,7 +126,7 @@ pub fn print_object_delete(result: &EditObjectDeleteOutput, output: OutputFormat
         print_json(result);
         return;
     }
-    print!("{}", render_object_delete_readable(result));
+    out!("{}", render_object_delete_readable(result));
 }
 
 fn map_deletion_preview(
