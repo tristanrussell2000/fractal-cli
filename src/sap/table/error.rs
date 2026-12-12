@@ -125,6 +125,10 @@ pub enum TableError {
     #[error("a full table query must not contain a semicolon")]
     QueryContainsSemicolon,
     #[error(
+        "the statement has a stretch of {length} characters with no blank or comma outside a literal, and SAP accepts lines of at most 255: {excerpt}"
+    )]
+    QueryLineTooLong { length: usize, excerpt: String },
+    #[error(
         "the requested table-data range ends at row {requested}, above the maximum of {maximum}"
     )]
     PreviewRangeTooLarge { requested: usize, maximum: usize },
@@ -157,6 +161,7 @@ impl ReportableError for TableError {
             Self::QueryRequired => "table_query_required",
             Self::QueryMustBeSelect => "table_query_must_be_select",
             Self::QueryContainsSemicolon => "table_query_contains_semicolon",
+            Self::QueryLineTooLong { .. } => "table_query_line_too_long",
             Self::PreviewRangeTooLarge { .. } => "table_preview_range_too_large",
         }
     }
@@ -206,6 +211,10 @@ impl ReportableError for TableError {
             ),
             Self::QueryContainsSemicolon => Some(
                 "Remove the semicolon and provide exactly one SELECT statement.".to_owned(),
+            ),
+            Self::QueryLineTooLong { .. } => Some(
+                "Nothing was sent. Add a blank or a line break in that stretch, outside its literals; Fractal breaks longer lines there itself."
+                    .to_owned(),
             ),
             Self::PreviewRangeTooLarge { maximum, .. } => Some(format!(
                 "Reduce --offset or --limit so offset + limit is at most {maximum}."

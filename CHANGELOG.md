@@ -17,6 +17,11 @@
 
 ### Fixed
 
+- A `query` or `table data --where` with a clause over 255 characters on one line, such as a long
+  `IN` list or `LIKE … OR` chain, runs instead of failing with an unrelated SAP refusal ("Only one
+  SELECT statement is allowed", a literal "longer than 255 characters", a grammar error). Fractal
+  breaks such a line at a blank or after a comma; a stretch with neither is refused before sending
+  with `table_query_line_too_long`.
 - `fractal table` and `fractal edit` say in their headlines what they can change: table rows, and
   objects without source as well as source.
 - **Fractal logs off every SAP session it made stateful** when a command ends, including on Ctrl-C

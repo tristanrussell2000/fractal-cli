@@ -164,7 +164,7 @@ async fn get_optional_row_count(
 }
 
 async fn get_table_row_count(sap: &SapClient, entity: &str) -> Result<u64, TableError> {
-    let query = break_sql_lines(&format!("SELECT COUNT(*) AS ROW_COUNT FROM {entity}"));
+    let query = fit_sql_lines(&format!("SELECT COUNT(*) AS ROW_COUNT FROM {entity}"))?;
     let xml = post_freestyle_preview(sap, &query, 1).await?;
     let result = parse_table_data(&xml)?;
     extract_count(&result).ok_or(TableError::CountMissing)
@@ -213,7 +213,7 @@ pub async fn get_table_data(
         result
     } else {
         let query = build_simple_query(&entity, &options.fields, options.where_clause.as_deref())?;
-        let query = break_sql_lines(&query);
+        let query = fit_sql_lines(&query)?;
         let (preview, metadata) = tokio::join!(
             post_freestyle_preview(sap, &query, row_count),
             post_ddic_preview(sap, &entity, 1),
@@ -256,7 +256,7 @@ pub async fn run_query(
     let query = validate_full_query(query)?;
     let row_count = preview_row_count(options.offset, options.limit)?;
     sap.establish_csrf_session().await?;
-    let xml = post_freestyle_preview(sap, &break_sql_lines(query), row_count)
+    let xml = post_freestyle_preview(sap, &fit_sql_lines(query)?, row_count)
         .await
         .map_err(|error| classify_query_error(error, &[], None))?;
     let mut result = parse_table_data(&xml)?;
@@ -548,11 +548,57 @@ fn validate_full_query(query: &str) -> Result<&str, TableError> {
     Ok(trimmed)
 }
 
-// This deliberately follows the established clause-boundary strategy. If
-// protocol verification shows that individual clauses still exceed SAP's
-// per-line limit, replace it with a quote-aware width wrapper that breaks at
-// the nearest safe whitespace before a conservative limit and errors when one
-// indivisible token or literal is too long.
+/// The longest statement line SAP accepts, in characters. One more and SAP
+/// cuts the line wherever it falls, inside a literal or a keyword.
+const MAX_SQL_LINE: usize = 255;
+
+/// A statement as SAP accepts it: a line per clause, and any line still too
+/// long broken at its last blank, or just after its last comma, outside a
+/// literal. Never just after an opening parenthesis without a blank: ABAP
+/// wants blanks on both sides of a parenthesis or on neither, and a line break
+/// counts as one.
+fn fit_sql_lines(sql: &str) -> Result<String, TableError> {
+    let mut lines = Vec::new();
+    for line in break_sql_lines(sql).split('\n') {
+        wrap_sql_line(line, &mut lines)?;
+    }
+    Ok(lines.join("\n"))
+}
+
+fn wrap_sql_line(line: &str, lines: &mut Vec<String>) -> Result<(), TableError> {
+    let mut rest = line;
+    while rest.chars().count() > MAX_SQL_LINE {
+        let mut quote = None;
+        let mut cut = None;
+        for (count, (byte, character)) in rest.char_indices().enumerate().take(MAX_SQL_LINE + 1) {
+            match quote {
+                Some(open) if character == open => quote = None,
+                None if character == '\'' || character == '`' => quote = Some(character),
+                None if character.is_whitespace() => {
+                    cut = Some((byte, byte + character.len_utf8()));
+                }
+                None if character == ',' && count < MAX_SQL_LINE => {
+                    cut = Some((byte + 1, byte + 1));
+                }
+                Some(_) | None => {}
+            }
+        }
+        let Some((end, start)) = cut else {
+            return Err(TableError::QueryLineTooLong {
+                length: rest.chars().count(),
+                excerpt: rest.chars().take(60).collect(),
+            });
+        };
+        let kept = rest[..end].trim_end();
+        if !kept.is_empty() {
+            lines.push(kept.to_owned());
+        }
+        rest = rest[start..].trim_start();
+    }
+    lines.push(rest.to_owned());
+    Ok(())
+}
+
 fn break_sql_lines(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len() + 16);
     let mut index = 0;
@@ -832,6 +878,78 @@ mod tests {
             break_sql_lines(sql),
             "SELECT ID\nFROM ZDEMO\nWHERE NOTE = 'FROM WHERE'\nORDER   BY ID"
         );
+    }
+
+    fn longest_line(sql: &str) -> usize {
+        sql.split('\n')
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn without_whitespace(sql: &str) -> String {
+        sql.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    #[test]
+    fn wraps_a_long_clause_at_blanks_and_keeps_every_token() {
+        let likes = (0..30)
+            .map(|i| format!("tabname LIKE 'T{i:03}%'"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let sql = format!("SELECT tabname FROM dd02l WHERE as4local = 'A' AND ( {likes} )");
+
+        let fitted = fit_sql_lines(&sql).unwrap();
+
+        assert!(longest_line(&fitted) <= MAX_SQL_LINE, "{fitted}");
+        assert_eq!(without_whitespace(&fitted), without_whitespace(&sql));
+    }
+
+    #[test]
+    fn wraps_a_list_written_without_blanks_after_its_commas() {
+        let list = (0..40)
+            .map(|i| format!("'{i:030}'"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("SELECT * FROM usobhash WHERE name IN ({list})");
+
+        let fitted = fit_sql_lines(&sql).unwrap();
+
+        assert!(longest_line(&fitted) <= MAX_SQL_LINE, "{fitted}");
+        assert_eq!(without_whitespace(&fitted), without_whitespace(&sql));
+        // A break straight after the parenthesis would add a blank on one side
+        // only, which ABAP refuses.
+        assert!(!fitted.contains("(\n"), "{fitted}");
+        for line in fitted.lines().skip(3) {
+            assert!(line.starts_with('\''), "{line}");
+        }
+    }
+
+    #[test]
+    fn never_breaks_inside_a_literal() {
+        let literal = format!("'{}'", "A, B ".repeat(40).trim_end());
+        let sql = format!(
+            "SELECT id FROM zdemo WHERE {} note = {literal}",
+            "x = 1 AND ".repeat(8)
+        );
+
+        let fitted = fit_sql_lines(&sql).unwrap();
+
+        assert!(longest_line(&fitted) <= MAX_SQL_LINE, "{fitted}");
+        assert!(fitted.contains(&literal), "{fitted}");
+    }
+
+    #[test]
+    fn counts_characters_not_bytes() {
+        let sql = format!("SELECT id FROM zdemo WHERE note = '{}'", "Ä".repeat(200));
+        assert_eq!(fit_sql_lines(&sql).unwrap(), break_sql_lines(&sql));
+    }
+
+    #[test]
+    fn refuses_a_stretch_with_nowhere_to_break() {
+        let sql = format!("SELECT id FROM zdemo WHERE id=1{}", "AND(id=1)".repeat(40));
+        let error = fit_sql_lines(&sql).unwrap_err();
+        assert_eq!(error.code(), "table_query_line_too_long");
     }
 
     #[test]
