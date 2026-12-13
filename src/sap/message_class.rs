@@ -26,6 +26,11 @@ use super::{
     transport_check::{TransportRefusal, explain_refusal, is_transport_refusal},
 };
 use crate::config::EditPolicy;
+use crate::journal::JournalError;
+use crate::journal::entry::{
+    EntryRecord, EntryStatus, JournalEntry, MessageClassRef, MessageState, RecordedMessage,
+};
+use crate::journal::recorder::{AfterImages, Journal};
 use crate::reportable_error::{ReportableError, sap_http_status};
 
 pub const MEDIA_TYPE: &str = "application/vnd.sap.adt.mc.messageclass+xml";
@@ -173,6 +178,8 @@ pub enum MessageClassError {
     Changed { name: String },
     #[error("message class {name} does not read back as written: {numbers}")]
     NotApplied { name: String, numbers: String },
+    #[error("could not record the change in the journal: {0}")]
+    Journal(#[from] JournalError),
     /// Wraps the cause when the class lock outlived it.
     #[error(transparent)]
     AbandonedLock(Box<Self>),
@@ -204,6 +211,7 @@ impl ReportableError for MessageClassError {
             Self::Write { .. } => "message_class_write_failed",
             Self::Changed { .. } => "message_class_changed",
             Self::NotApplied { .. } => "message_class_write_not_applied",
+            Self::Journal(error) => error.code(),
             Self::AbandonedLock(error) => error.code(),
         }
     }
@@ -213,6 +221,7 @@ impl ReportableError for MessageClassError {
             Self::Read { source, .. } | Self::Write { source, .. } => sap_http_status(Some(source)),
             Self::Lock(error) => error.status(),
             Self::LongTextRead { source, .. } => source.status(),
+            Self::Journal(error) => error.status(),
             Self::AbandonedLock(error) => error.status(),
             _ => None,
         }
@@ -224,6 +233,7 @@ impl ReportableError for MessageClassError {
             Self::Package(error) => return error.hint(),
             Self::Lock(error) => return error.hint(),
             Self::LongTextRead { source, .. } => return source.hint(),
+            Self::Journal(error) => return error.hint(),
             Self::NothingRequested => "Name at least one message.".to_owned(),
             Self::InvalidNumber { .. } => "Numbers run from 000 to 999.".to_owned(),
             Self::DuplicateNumber { .. } => "Give each message once.".to_owned(),
@@ -355,6 +365,7 @@ pub async fn set_messages(
     name: &str,
     changes: &[MessageChange],
     transport: Option<&str>,
+    journal: Option<&Journal>,
 ) -> Result<MessageSetResult, MessageClassError> {
     validate_changes(changes)?;
     let identity = identity(name, policy)?;
@@ -380,7 +391,7 @@ pub async fn set_messages(
         sap,
         &identity.object_uri,
         transport.as_deref(),
-        async |sap, lock| write_under_lock(sap, &identity, lock, changes, &plan).await,
+        async |sap, lock| write_under_lock(sap, &identity, lock, changes, &plan, journal).await,
     )
     .await
     {
@@ -406,6 +417,7 @@ async fn write_under_lock(
     lock: &AdtObjectLock,
     changes: &[MessageChange],
     plan: &MessagePlan,
+    journal: Option<&Journal>,
 ) -> Result<(), MessageClassError> {
     // The long-text check was made on the plan read before the lock; a plan
     // that differs now was made on stale messages.
@@ -413,19 +425,70 @@ async fn write_under_lock(
     if plan_changes(&locked, changes)? != *plan {
         return Err(MessageClassError::Changed { name: locked.name });
     }
+    let Some(journal) = journal else {
+        return write_and_verify(sap, identity, lock, &locked, plan).await;
+    };
+    let entry = journal.begin_message_write(
+        MessageClassRef {
+            name: locked.name.clone(),
+            uri: identity.object_uri.clone(),
+        },
+        recorded_messages(&locked, plan),
+        lock.transport().map(str::to_owned),
+    )?;
+    let outcome = write_and_verify(sap, identity, lock, &locked, plan).await;
+    match &outcome {
+        Ok(()) => journal.succeeded(entry, &AfterImages::new())?,
+        // The first request was refused, so nothing landed.
+        Err(MessageClassError::Write { added, .. }) if added.is_empty() => journal.failed(entry)?,
+        Err(_) => journal.unverified(entry, &AfterImages::new())?,
+    };
+    outcome
+}
+
+/// Each message the plan writes, as the class held it and as it will.
+fn recorded_messages(locked: &MessageClassDocument, plan: &MessagePlan) -> Vec<RecordedMessage> {
+    plan.written()
+        .map(|message| RecordedMessage {
+            number: message.number.clone(),
+            before: locked
+                .messages
+                .iter()
+                .find(|current| current.number == message.number)
+                .map(state),
+            after: state(message),
+        })
+        .collect()
+}
+
+fn state(message: &Message) -> MessageState {
+    MessageState {
+        text: message.text.clone(),
+        self_explanatory: message.self_explanatory,
+    }
+}
+
+async fn write_and_verify(
+    sap: &mut SapClient,
+    identity: &AdtObjectIdentity,
+    lock: &AdtObjectLock,
+    locked: &MessageClassDocument,
+    plan: &MessagePlan,
+) -> Result<(), MessageClassError> {
     // Separate requests: SAP applies an update's self-explanatory flag only
     // when the same request creates nothing.
     if !plan.creates.is_empty() {
-        put_messages(sap, identity, lock, &locked, &plan.creates, None).await?;
+        put_messages(sap, identity, lock, locked, &plan.creates, None, &[]).await?;
     }
     if !plan.updates.is_empty() {
         put_messages(
             sap,
             identity,
             lock,
-            &locked,
+            locked,
             &plan.updates,
             Some(lock.handle()),
+            &[],
         )
         .await
         .map_err(|error| match error {
@@ -445,7 +508,7 @@ async fn write_under_lock(
     }
     // Read on the server that wrote: the T100 buffer of another lags.
     let after = read_document(sap, identity, true).await?;
-    let mismatched = mismatches(&locked, plan, &after);
+    let mismatched = mismatches(locked, plan, &after);
     if mismatched.is_empty() {
         Ok(())
     } else {
@@ -463,6 +526,7 @@ async fn put_messages(
     document: &MessageClassDocument,
     messages: &[Message],
     message_lock: Option<&str>,
+    deleted: &[String],
 ) -> Result<(), MessageClassError> {
     let mut headers = stateful_session_headers();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(MEDIA_TYPE));
@@ -470,7 +534,7 @@ async fn put_messages(
     if let Some(transport) = lock.transport() {
         query.push(("corrNr", transport));
     }
-    let body = messages_body(document, messages, message_lock);
+    let body = messages_body(document, messages, message_lock, deleted);
     let Err(source) = sap
         .put_text(&identity.object_uri, &query, &body, headers)
         .await
@@ -572,6 +636,319 @@ async fn read_document(
         name: identity.name.clone(),
         reason,
     })
+}
+
+/// Which recorded write to reverse, and how.
+#[derive(Debug, Clone, Copy)]
+pub struct MessageUndoRequest<'a> {
+    pub entry: &'a JournalEntry,
+    pub transport: Option<&'a str>,
+    /// Reverse messages changed since the write too.
+    pub force: bool,
+    pub dry_run: bool,
+}
+
+/// What undoing a message write did, or would do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageUndoResult {
+    pub entry_id: String,
+    pub name: String,
+    pub transport: Option<String>,
+    /// Changed messages put back as they were.
+    pub restored: Vec<Message>,
+    /// Added messages deleted.
+    pub deleted: Vec<String>,
+    /// Already as they were before the write, so left alone.
+    pub already_reverted: Vec<String>,
+    /// Changed by someone since the write, and reversed anyway under --force.
+    pub overridden: Vec<String>,
+    pub still_locked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct MessageUndoPlan {
+    restores: Vec<Message>,
+    deletes: Vec<String>,
+    already_reverted: Vec<String>,
+    moved: Vec<String>,
+}
+
+impl MessageUndoPlan {
+    const fn is_empty(&self) -> bool {
+        self.restores.is_empty() && self.deletes.is_empty()
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum MessageUndoError {
+    #[error("journal entry {id} records no message write")]
+    NotAMessageWrite { id: String },
+    #[error("journal entry {id} is {status} and has no result to undo")]
+    Unresolved { id: String, status: String },
+    #[error("journal entry {id} has already been undone")]
+    AlreadyUndone { id: String },
+    #[error("{name} has changed since journal entry {id} wrote it, in: {numbers}")]
+    Moved {
+        id: String,
+        name: String,
+        numbers: String,
+    },
+    #[error("message {number} of {name} has a long text now, and undoing would delete the message")]
+    DeletionLosesLongText { name: String, number: String },
+    #[error(transparent)]
+    Class(#[from] MessageClassError),
+    #[error(transparent)]
+    Journal(#[from] JournalError),
+}
+
+impl ReportableError for MessageUndoError {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::NotAMessageWrite { .. } => "undo_not_a_message_write",
+            Self::Unresolved { .. } => "undo_entry_unresolved",
+            Self::AlreadyUndone { .. } => "undo_already_undone",
+            Self::Moved { .. } => "undo_messages_changed_since",
+            Self::DeletionLosesLongText { .. } => "message_long_text_at_risk",
+            Self::Class(error) => error.code(),
+            Self::Journal(error) => error.code(),
+        }
+    }
+
+    fn status(&self) -> Option<u16> {
+        match self {
+            Self::Class(error) => error.status(),
+            Self::Journal(error) => error.status(),
+            _ => None,
+        }
+    }
+
+    fn hint(&self) -> Option<String> {
+        Some(match self {
+            Self::NotAMessageWrite { .. } => {
+                "`fractal journal show` prints what the entry records.".to_owned()
+            }
+            Self::Unresolved { .. } => {
+                "Only a write recorded as having succeeded can be reversed. `fractal message list` shows what the class holds."
+                    .to_owned()
+            }
+            Self::AlreadyUndone { .. } => "The messages are already back the way they were.".to_owned(),
+            Self::Moved { .. } => {
+                "Nothing was written. Undoing now would discard the later change. Read the class with `fractal message list`; pass --force to put back what the entry recorded anyway."
+                    .to_owned()
+            }
+            Self::DeletionLosesLongText { .. } => {
+                "Nothing was written. Delete the message in SE91, where its long text can be kept or moved."
+                    .to_owned()
+            }
+            Self::Class(error) => return error.hint(),
+            Self::Journal(error) => return error.hint(),
+        })
+    }
+
+    fn suggested_command(&self) -> Option<String> {
+        match self {
+            Self::Class(error) => error.suggested_command(),
+            _ => None,
+        }
+    }
+}
+
+/// Reverses a recorded `message set`, or reports what reversing would do.
+///
+/// Per message: one still holding what the write left goes back, one already
+/// as it was is left alone, and one changed since refuses the whole undo
+/// unless forced. Changed messages are written back and added ones deleted in
+/// one request, under the class lock.
+///
+/// # Errors
+///
+/// Returns [`MessageUndoError`] when the entry cannot be undone, a message has
+/// changed since, a long text is at risk, or the write fails.
+pub async fn undo_messages(
+    sap: &mut SapClient,
+    policy: &EditPolicy,
+    journal: &Journal,
+    request: MessageUndoRequest<'_>,
+) -> Result<MessageUndoResult, MessageUndoError> {
+    let MessageUndoRequest {
+        entry,
+        transport,
+        force,
+        dry_run,
+    } = request;
+    match entry.status {
+        EntryStatus::Undone => {
+            return Err(MessageUndoError::AlreadyUndone {
+                id: entry.id.clone(),
+            });
+        }
+        status if !status.is_undoable() => {
+            return Err(MessageUndoError::Unresolved {
+                id: entry.id.clone(),
+                status: status.as_str().to_owned(),
+            });
+        }
+        _ => {}
+    }
+    let EntryRecord::MessageWrite { class, messages } = &entry.record else {
+        return Err(MessageUndoError::NotAMessageWrite {
+            id: entry.id.clone(),
+        });
+    };
+    let identity = identity(&class.name, policy)?;
+    let transport = canonicalize_transport_request(transport)
+        .map_err(AdtEditTargetValidationError::from)
+        .map_err(MessageClassError::from)?;
+
+    let before = read_document(sap, &identity, false).await?;
+    check_writable(&before, policy, transport.as_deref())?;
+    let plan = plan_undo(messages, &before);
+    if !plan.moved.is_empty() && !force {
+        return Err(MessageUndoError::Moved {
+            id: entry.id.clone(),
+            name: before.name,
+            numbers: plan.moved.join(", "),
+        });
+    }
+    let numbers: Vec<String> = plan
+        .restores
+        .iter()
+        .map(|message| message.number.clone())
+        .chain(plan.deletes.iter().cloned())
+        .collect();
+    let documentation = read_documentation(sap, &before.name, &numbers).await?;
+    let rows = |number: &str| documentation.get(number).map_or(&[][..], Vec::as_slice);
+    for message in &plan.restores {
+        check_long_text(message, rows(&message.number))?;
+    }
+    if let Some(number) = plan
+        .deletes
+        .iter()
+        .find(|number| rows(number).iter().any(|row| !row.is_marker()))
+    {
+        return Err(MessageUndoError::DeletionLosesLongText {
+            name: before.name,
+            number: number.clone(),
+        });
+    }
+
+    let mut result = MessageUndoResult {
+        entry_id: entry.id.clone(),
+        name: before.name.clone(),
+        transport: transport.clone(),
+        restored: plan.restores.clone(),
+        deleted: plan.deletes.clone(),
+        already_reverted: plan.already_reverted.clone(),
+        overridden: plan.moved.clone(),
+        still_locked: false,
+    };
+    if dry_run {
+        return Ok(result);
+    }
+    if !plan.is_empty() {
+        let locked = with_object_lock(
+            sap,
+            &identity.object_uri,
+            transport.as_deref(),
+            async |sap, lock| reverse_under_lock(sap, &identity, lock, messages, &plan).await,
+        )
+        .await;
+        result.still_locked = match locked {
+            Ok(released) => released.still_locked,
+            Err(LockedWorkError::Lock(error)) => return Err(MessageClassError::from(error).into()),
+            Err(LockedWorkError::Work {
+                error,
+                still_locked: false,
+            }) => return Err(error.into()),
+            Err(LockedWorkError::Work {
+                error,
+                still_locked: true,
+            }) => return Err(MessageClassError::AbandonedLock(Box::new(error)).into()),
+        };
+    }
+    let mut undone = entry.clone();
+    undone.undone();
+    journal.entries().update(&undone)?;
+    Ok(result)
+}
+
+async fn reverse_under_lock(
+    sap: &mut SapClient,
+    identity: &AdtObjectIdentity,
+    lock: &AdtObjectLock,
+    recorded: &[RecordedMessage],
+    plan: &MessageUndoPlan,
+) -> Result<(), MessageClassError> {
+    let locked = read_document(sap, identity, true).await?;
+    if plan_undo(recorded, &locked) != *plan {
+        return Err(MessageClassError::Changed { name: locked.name });
+    }
+    // One request: it creates nothing, so SAP applies each restored flag.
+    put_messages(
+        sap,
+        identity,
+        lock,
+        &locked,
+        &plan.restores,
+        Some(lock.handle()),
+        &plan.deletes,
+    )
+    .await?;
+    let after = read_document(sap, identity, true).await?;
+    let current = |number: &str| after.messages.iter().find(|m| m.number == number);
+    let mut missed: Vec<String> = plan
+        .restores
+        .iter()
+        .filter(|message| {
+            current(&message.number).is_none_or(|stored| state(stored) != state(message))
+        })
+        .map(|message| message.number.clone())
+        .chain(
+            plan.deletes
+                .iter()
+                .filter(|number| current(number).is_some())
+                .cloned(),
+        )
+        .collect();
+    missed.sort();
+    if missed.is_empty() {
+        Ok(())
+    } else {
+        Err(MessageClassError::NotApplied {
+            name: after.name,
+            numbers: missed.join(", "),
+        })
+    }
+}
+
+/// Sorts each recorded message by what the class holds for it now.
+fn plan_undo(recorded: &[RecordedMessage], document: &MessageClassDocument) -> MessageUndoPlan {
+    let mut plan = MessageUndoPlan::default();
+    for message in recorded {
+        let current = document
+            .messages
+            .iter()
+            .find(|current| current.number == message.number)
+            .map(state);
+        if current == message.before {
+            plan.already_reverted.push(message.number.clone());
+            continue;
+        }
+        if current.as_ref() != Some(&message.after) {
+            plan.moved.push(message.number.clone());
+        }
+        match &message.before {
+            Some(before) => plan.restores.push(Message {
+                number: message.number.clone(),
+                text: before.text.clone(),
+                self_explanatory: before.self_explanatory,
+                last_changed_by: None,
+                last_changed_on: None,
+            }),
+            None => plan.deletes.push(message.number.clone()),
+        }
+    }
+    plan
 }
 
 /// Parses SAP's message class document.
@@ -865,6 +1242,7 @@ fn messages_body(
     document: &MessageClassDocument,
     messages: &[Message],
     lock_handle: Option<&str>,
+    deleted: &[String],
 ) -> String {
     let mut body = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><mc:messageClass xmlns:mc="{MC_NAMESPACE}" xmlns:adtcore="{ADTCORE_NAMESPACE}" adtcore:name="{}" adtcore:type="MSAG/N" adtcore:language="{}" adtcore:description="{}"><adtcore:packageRef adtcore:name="{}"/>"#,
@@ -885,6 +1263,9 @@ fn messages_body(
             message.self_explanatory,
             !message.self_explanatory,
         );
+    }
+    for number in deleted {
+        let _ = write!(body, r#"<mc:deletedmessages mc:msgno="{number}"/>"#);
     }
     body.push_str("</mc:messageClass>");
     body
@@ -1098,6 +1479,7 @@ mod tests {
             &class(vec![]),
             &[message("005", "Value <&1> isn't \"ok\"", false)],
             Some("HANDLE"),
+            &[],
         );
         assert!(
             body.contains(r#"adtcore:description="Sample &amp; messages""#),
@@ -1110,8 +1492,64 @@ mod tests {
         ), "{body}");
         let parsed = roxmltree::Document::parse(&body).unwrap();
         assert_eq!(parsed.root_element().tag_name().name(), "messageClass");
-        let created = messages_body(&class(vec![]), &[message("006", "New", true)], None);
+        let created = messages_body(&class(vec![]), &[message("006", "New", true)], None, &[]);
         assert!(!created.contains("lockhandle"), "{created}");
+    }
+
+    fn recorded(
+        number: &str,
+        before: Option<(&str, bool)>,
+        after: (&str, bool),
+    ) -> RecordedMessage {
+        let state = |(text, flag): (&str, bool)| MessageState {
+            text: text.to_owned(),
+            self_explanatory: flag,
+        };
+        RecordedMessage {
+            number: number.to_owned(),
+            before: before.map(state),
+            after: state(after),
+        }
+    }
+
+    #[test]
+    fn an_undo_sorts_each_message_by_what_the_class_holds_now() {
+        let entry = [
+            recorded("001", Some(("Old", true)), ("New", true)),
+            recorded("002", None, ("Added", true)),
+            recorded("003", Some(("Was", true)), ("Wrote", false)),
+            recorded("004", None, ("Gone", true)),
+            recorded("005", Some(("Before", true)), ("After", true)),
+        ];
+        let now = class(vec![
+            message("001", "New", true),
+            message("002", "Added", true),
+            message("003", "Was", true),
+            message("005", "Someone else", true),
+        ]);
+
+        let plan = plan_undo(&entry, &now);
+
+        assert_eq!(
+            plan.restores
+                .iter()
+                .map(|m| (m.number.as_str(), m.text.as_str()))
+                .collect::<Vec<_>>(),
+            [("001", "Old"), ("005", "Before")]
+        );
+        assert_eq!(plan.deletes, ["002"]);
+        assert_eq!(plan.already_reverted, ["003", "004"]);
+        assert_eq!(plan.moved, ["005"]);
+    }
+
+    #[test]
+    fn a_deletion_rides_in_the_same_body() {
+        let body = messages_body(&class(vec![]), &[], Some("HANDLE"), &["007".to_owned()]);
+        assert!(
+            body.contains(r#"<mc:deletedmessages mc:msgno="007"/></mc:messageClass>"#),
+            "{body}"
+        );
+        assert!(roxmltree::Document::parse(&body).is_ok());
     }
 
     #[test]

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`fractal undo` reverses a `message set`.** Each `message set` is journalled with every
+  message it wrote, before and after; `--no-journal` skips it. The undo puts changed messages'
+  text and flag back and deletes added ones, in one write under the class lock, then reads the
+  class back. A message already as it was is left alone; one changed since refuses the undo
+  (`undo_messages_changed_since`) unless `--force`, which reports what it overrode. Long texts are
+  guarded as in `message set`, and a transportable class needs `--transport`.
+
 ## 0.16.0
 
 ### Added

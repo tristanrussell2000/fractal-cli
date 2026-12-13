@@ -19,7 +19,8 @@ use crate::{
 use fractal::config;
 use fractal::journal::blobs::BlobStore;
 use fractal::journal::entry::{
-    ContentRef, EntryRecord, JournalEntry, RecordedObject, RecordedRow, Stream,
+    ContentRef, EntryRecord, JournalEntry, MessageState, RecordedMessage, RecordedObject,
+    RecordedRow, Stream,
 };
 use fractal::journal::paths;
 use fractal::journal::retention::{PruneOutcome, RetentionPolicy, entry_stores, run_retention};
@@ -412,6 +413,7 @@ fn content_paths(entry: &JournalEntry, blobs: &BlobStore) -> Vec<JournalContentP
                 paths.push((stream_label(object, stream), "active_before", content));
             }
         }
+        EntryRecord::MessageWrite { .. } => {}
         EntryRecord::TableWrite { rows, .. } => {
             for (index, row) in rows.iter().enumerate() {
                 let label = Some(format!("row {}", index + 1));
@@ -475,6 +477,35 @@ pub fn print_journal_list(result: &JournalListOutput, output: OutputFormat) {
 ///
 /// The same renderer `table data` uses, so a row reads the same here as it does
 /// when it was queried — header of field names, one row of values.
+fn render_message_writes(messages: &[RecordedMessage]) -> String {
+    let state = |state: &MessageState| {
+        format!(
+            "{}{}",
+            state.text,
+            if state.self_explanatory {
+                ""
+            } else {
+                "  (not self-explanatory)"
+            }
+        )
+    };
+    let mut rendered = String::from("\nmessages:\n");
+    for message in messages {
+        let before = message
+            .before
+            .as_ref()
+            .map_or_else(|| "(added)".to_owned(), state);
+        let _ = writeln!(rendered, "  {} before: {before}", message.number);
+        let _ = writeln!(
+            rendered,
+            "  {}  after: {}",
+            message.number,
+            state(&message.after)
+        );
+    }
+    rendered
+}
+
 fn render_row_writes(rows: &[RecordedRow]) -> String {
     let mut rendered = String::new();
     for row in rows.iter().map(|row| &row.write) {
@@ -550,8 +581,12 @@ pub fn print_journal_show(result: &JournalShowOutput, output: OutputFormat) {
             if content.available { "" } else { "  (gone)" }
         );
     }
-    if let EntryRecord::TableWrite { rows, .. } = &entry.record {
-        rendered.push_str(&render_row_writes(rows));
+    match &entry.record {
+        EntryRecord::TableWrite { rows, .. } => rendered.push_str(&render_row_writes(rows)),
+        EntryRecord::MessageWrite { messages, .. } => {
+            rendered.push_str(&render_message_writes(messages));
+        }
+        EntryRecord::Activate { .. } | EntryRecord::Delete { .. } => {}
     }
     if let Some(restore) = &result.restore {
         let _ = writeln!(rendered, "\nto restore it, by hand:");

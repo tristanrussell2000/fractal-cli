@@ -27,7 +27,7 @@ use super::JournalError;
 use super::blobs::BlobStore;
 use super::entry::{
     ActivationImages, ContentRef, EntryRecord, EntryStatus, EntrySystem, JournalEntry,
-    RecordedObject, RecordedRow, RowWrite, Stream, TableRef,
+    MessageClassRef, RecordedMessage, RecordedObject, RecordedRow, RowWrite, Stream, TableRef,
 };
 use super::paths;
 use super::store::EntryStore;
@@ -226,6 +226,25 @@ impl Journal {
                 rows: recorded,
             },
             &contents,
+        )
+    }
+
+    /// Records messages about to be written, each as read under the class lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] when the entry cannot be written.
+    pub fn begin_message_write(
+        &self,
+        class: MessageClassRef,
+        messages: Vec<RecordedMessage>,
+        transport: Option<String>,
+    ) -> Result<JournalEntry, JournalError> {
+        self.create(
+            transport,
+            None,
+            EntryRecord::MessageWrite { class, messages },
+            &[],
         )
     }
 

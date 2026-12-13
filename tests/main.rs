@@ -49,6 +49,8 @@ mod edit_source;
 mod error_reporting;
 #[path = "main/group_activation.rs"]
 mod group_activation;
+#[path = "main/message_undo.rs"]
+mod message_undo;
 #[path = "main/metadata_activation.rs"]
 mod metadata_activation;
 #[path = "main/metadata_create.rs"]

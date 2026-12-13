@@ -200,6 +200,12 @@ pub enum EntryRecord {
         table: TableRef,
         rows: Vec<RecordedRow>,
     },
+    /// One `message set`'s messages. Written live: a message class has no
+    /// inactive layer.
+    MessageWrite {
+        class: MessageClassRef,
+        messages: Vec<RecordedMessage>,
+    },
 }
 
 /// A repository object, and one `T` per text stream it has.
@@ -471,6 +477,30 @@ pub struct TableRef {
     pub uri: String,
 }
 
+/// The message class a message write addressed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageClassRef {
+    pub name: String,
+    pub uri: String,
+}
+
+/// A message's text and self-explanatory flag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageState {
+    pub text: String,
+    pub self_explanatory: bool,
+}
+
+/// One message a write changed, on either side of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedMessage {
+    pub number: String,
+    /// Absent for a message the write added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<MessageState>,
+    pub after: MessageState,
+}
+
 /// One row write, and the row on either side of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordedRow {
@@ -524,6 +554,7 @@ impl EntryRecord {
             Self::Activate { .. } => "activate",
             Self::Delete { .. } => "delete",
             Self::TableWrite { .. } => "table_write",
+            Self::MessageWrite { .. } => "message_write",
         }
     }
 
@@ -534,6 +565,7 @@ impl EntryRecord {
             Self::Activate { object, .. } => object.uri(),
             Self::Delete { object, .. } => object.uri(),
             Self::TableWrite { table, .. } => &table.uri,
+            Self::MessageWrite { class, .. } => &class.uri,
         }
     }
 
@@ -543,6 +575,7 @@ impl EntryRecord {
             Self::Activate { object, .. } => object.name(),
             Self::Delete { object, .. } => object.name(),
             Self::TableWrite { table, .. } => &table.name,
+            Self::MessageWrite { class, .. } => &class.name,
         }
     }
 
@@ -553,6 +586,7 @@ impl EntryRecord {
             Self::Activate { object, .. } => object.family().as_str(),
             Self::Delete { object, .. } => object.family().as_str(),
             Self::TableWrite { .. } => "TABL",
+            Self::MessageWrite { .. } => "MSAG",
         }
     }
 
@@ -582,6 +616,7 @@ impl EntryRecord {
                 .flat_map(|row| [Some(&row.before), row.after.as_ref()])
                 .flatten()
                 .collect(),
+            Self::MessageWrite { .. } => Vec::new(),
         };
         refs.into_iter().filter_map(ContentRef::sha256).collect()
     }
@@ -604,7 +639,9 @@ impl JournalEntry {
     pub const fn activation_images(&self, stream: Stream) -> Option<&ActivationImages> {
         match &self.record {
             EntryRecord::Activate { object, .. } => object.stream(stream),
-            EntryRecord::Delete { .. } | EntryRecord::TableWrite { .. } => None,
+            EntryRecord::Delete { .. }
+            | EntryRecord::TableWrite { .. }
+            | EntryRecord::MessageWrite { .. } => None,
         }
     }
 
@@ -613,7 +650,9 @@ impl JournalEntry {
     pub const fn deleted_content(&self, stream: Stream) -> Option<&ContentRef> {
         match &self.record {
             EntryRecord::Delete { object, .. } => object.stream(stream),
-            EntryRecord::Activate { .. } | EntryRecord::TableWrite { .. } => None,
+            EntryRecord::Activate { .. }
+            | EntryRecord::TableWrite { .. }
+            | EntryRecord::MessageWrite { .. } => None,
         }
     }
 
@@ -641,7 +680,9 @@ impl JournalEntry {
     pub const fn undo_progress(&self) -> Option<ActivationUndoStep> {
         match &self.record {
             EntryRecord::Activate { undo_progress, .. } => *undo_progress,
-            EntryRecord::Delete { .. } | EntryRecord::TableWrite { .. } => None,
+            EntryRecord::Delete { .. }
+            | EntryRecord::TableWrite { .. }
+            | EntryRecord::MessageWrite { .. } => None,
         }
     }
 }

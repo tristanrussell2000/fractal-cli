@@ -102,16 +102,17 @@ pub enum Command {
     Delete(ObjectDeleteArgs),
     /// Reverse an operation Fractal recorded, restoring what was there before.
     ///
-    /// Today that means an activation, which is reversed in three steps:
-    /// the previous active version is written as inactive, activated, and the
-    /// pending work the original activation consumed is put back. More of the
-    /// journal is expected to become undoable — a delete is already recorded in
-    /// full, and `fractal journal show` prints the steps to restore one by hand
-    /// until that is automated.
+    /// An activation is reversed in three steps: the previous active version
+    /// is written as inactive, activated, and the pending work the original
+    /// activation consumed is put back. A table row write is reversed by one
+    /// statement. A `message set` is reversed in one write: changed messages
+    /// get their text and flag back, added ones are deleted. A delete is
+    /// recorded in full, and `fractal journal show` prints the steps to
+    /// restore one by hand.
     ///
     /// It acts only on operations this machine's journal recorded, and only
-    /// while the object still holds what was activated — otherwise it refuses
-    /// and prints where the content is.
+    /// while the object still holds what the operation left — otherwise it
+    /// refuses and prints where the content is.
     ///
     /// A top-level verb for the same reason `delete` is one: it mutates, and a
     /// harness rule matches it by prefix.
@@ -240,6 +241,10 @@ pub struct MessageSetArgs {
     /// ($) package.
     #[arg(long)]
     pub(crate) transport: Option<String>,
+    /// Write without recording the messages' previous texts, which gives up
+    /// `fractal undo` for this write.
+    #[arg(long, default_value_t = false)]
+    pub(crate) no_journal: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -605,10 +610,10 @@ pub struct UndoArgs {
     /// Entry id, as printed by `fractal journal list`.
     #[arg(long, conflicts_with_all = ["object_type", "name"])]
     pub(crate) entry: Option<String>,
-    /// Object type, to undo that object's most recent recorded activation.
+    /// Object type, to undo that object's most recent recorded operation.
     #[arg(long = "type", requires = "name")]
     pub(crate) object_type: Option<String>,
-    /// Object name, to undo its most recent recorded activation.
+    /// Object name, to undo its most recent recorded operation.
     #[arg(long, requires = "object_type")]
     pub(crate) name: Option<String>,
     /// Change request the restore is recorded in, for a transportable object.

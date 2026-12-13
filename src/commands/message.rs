@@ -9,6 +9,7 @@ use crate::{
     output::{OutputFormat, print_json},
     reported::Reported,
 };
+use fractal::journal::recorder::Journal;
 use fractal::reportable_error::ReportableError;
 use fractal::sap::message_class::{
     ListedMessage, MessageChange, MessageClassListing, MessageSetResult, list_messages,
@@ -74,12 +75,18 @@ pub async fn message_set(
 ) -> Result<MessageSetOutput, Reported> {
     let changes = parse_changes(&args.messages, &args.self_explanatory)?;
     let (profile_name, profile, mut client) = connect(explicit_profile).await?;
+    let journal = if args.no_journal {
+        None
+    } else {
+        Some(Journal::open(&profile_name, &profile)?)
+    };
     let result = set_messages(
         &mut client,
         &profile.edit_policy(),
         &args.name,
         &changes,
         args.transport.as_deref(),
+        journal.as_ref(),
     )
     .await?;
     Ok(MessageSetOutput {

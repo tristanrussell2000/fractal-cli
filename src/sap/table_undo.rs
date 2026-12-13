@@ -285,7 +285,9 @@ fn row_from_blob(
 fn recorded_row(entry: &JournalEntry) -> Option<&RecordedRow> {
     match &entry.record {
         EntryRecord::TableWrite { rows, .. } => rows.first(),
-        EntryRecord::Activate { .. } | EntryRecord::Delete { .. } => None,
+        EntryRecord::Activate { .. }
+        | EntryRecord::Delete { .. }
+        | EntryRecord::MessageWrite { .. } => None,
     }
 }
 
