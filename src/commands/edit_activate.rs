@@ -12,7 +12,7 @@ use crate::{
 };
 use fractal::journal::recorder::Journal;
 use fractal::sap::group_activation::{
-    GroupActivationRequest, GroupActivationResult, activate_adt_sources_together,
+    GroupActivationRequest, GroupActivationResult, GroupOutcome, activate_adt_sources_together,
 };
 use fractal::sap::{
     activation_request::AdtActivationMessage,
@@ -189,6 +189,8 @@ pub struct GroupMemberOutput {
     name: String,
     object_uri: String,
     status: &'static str,
+    activated: bool,
+    verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     active_sha256_after: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -203,6 +205,10 @@ pub struct GroupActivationOutput {
     ok: bool,
     profile: String,
     status: &'static str,
+    /// As a single activation reports them. A group succeeds only when every
+    /// member is activated and verified; anything less is an error.
+    activated: bool,
+    verified: bool,
     transport: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     journal_group: Option<String>,
@@ -254,6 +260,8 @@ fn map_group_activation_result(
         ok: true,
         profile,
         status: "activated_verified",
+        activated: true,
+        verified: true,
         transport: result.transport,
         journal_group: result.group,
         objects: result
@@ -264,6 +272,8 @@ fn map_group_activation_result(
                 name: member.identity.name,
                 object_uri: member.identity.object_uri,
                 status: member.outcome.as_str(),
+                activated: member.outcome == GroupOutcome::Activated,
+                verified: member.outcome == GroupOutcome::Activated,
                 active_sha256_after: member.active_after.map(|active| active.sha256),
                 published: member
                     .published
@@ -312,11 +322,12 @@ pub fn print_group_activate(result: &GroupActivationOutput, output: OutputFormat
         result.objects.len()
     );
     for object in &result.objects {
-        let _ = writeln!(
-            text,
-            "  {} {}: {}",
-            object.object_type, object.name, object.status
-        );
+        let state = if object.activated && object.verified {
+            "activated and verified"
+        } else {
+            object.status
+        };
+        let _ = writeln!(text, "  {} {}: {state}", object.object_type, object.name);
     }
     if !result.nothing_to_activate.is_empty() {
         let _ = writeln!(
@@ -636,6 +647,45 @@ mod tests {
             activate_args(&["--type", "DDLS"]).is_err(),
             "a type needs a name"
         );
+    }
+
+    #[test]
+    fn a_group_reports_activated_and_verified_as_a_single_activation_does() {
+        let member = |name: &str| fractal::sap::group_activation::GroupMember {
+            identity: EditableAdtSourceIdentity {
+                object_type: EditableAdtObjectType::Class,
+                name: name.to_owned(),
+                object_uri: format!("/sap/bc/adt/oo/classes/{}", name.to_lowercase()),
+                source_uri: format!("/sap/bc/adt/oo/classes/{}/source/main", name.to_lowercase()),
+                include: None,
+            },
+            outcome: GroupOutcome::Activated,
+            active_after: None,
+            published: Vec::new(),
+            messages: Vec::new(),
+            journal_entry_incomplete: None,
+        };
+        let output = map_group_activation_result(
+            "development".to_owned(),
+            GroupActivationResult {
+                group: None,
+                transport: None,
+                members: vec![member("ZCL_SAMPLE_A"), member("ZCL_SAMPLE_B")],
+                nothing_to_activate: Vec::new(),
+                sap_reported_activation_executed: Some(true),
+                general_messages: Vec::new(),
+            },
+        );
+
+        let json = serde_json::to_value(&output).unwrap();
+        assert_eq!(json["status"], "activated_verified");
+        assert_eq!(json["activated"], true);
+        assert_eq!(json["verified"], true);
+        for object in json["objects"].as_array().unwrap() {
+            assert_eq!(object["status"], "activated_verified");
+            assert_eq!(object["activated"], true);
+            assert_eq!(object["verified"], true);
+        }
     }
 
     #[test]

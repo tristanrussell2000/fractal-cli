@@ -69,7 +69,7 @@ impl GroupOutcome {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Activated => "activated",
+            Self::Activated => "activated_verified",
             Self::PublishedStillListed => "published_still_listed",
             Self::NotActivated => "not_activated",
             Self::Unverified => "unverified",

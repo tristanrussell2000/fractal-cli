@@ -17,6 +17,9 @@
 
 ### Changed
 
+- **A grouped `edit activate` reports `activated` and `verified`** at the top level and on each
+  member, as a single activation does; they read as `null` before. A member's status `activated`
+  is now `activated_verified`, the word a single activation uses.
 - **`table set | insert | remove` need `--execute` or `--dry-run`.** There is no default any more:
   with neither, nothing is sent and the command fails with `table_write_mode_required`. A silent
   default dry run exits 0, which a script could take for a write.
