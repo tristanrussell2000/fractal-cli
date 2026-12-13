@@ -26,6 +26,11 @@
 
 ### Fixed
 
+- `edit create --description` is kept for data elements, domains and table types. SAP created
+  them without it, so the next `set-xml` of the document `object xml` returned failed with
+  `edit_xml_description_missing`. If storing it fails, the object still exists and the error says
+  so (`edit_create_description_not_stored`).
+- `object info` no longer reports the package's description for an object that has none.
 - Output piped into a reader that stops early, such as `| head`, no longer makes Fractal panic
   (exit 101) and skip logging off its SAP session. The output stops quietly and the command keeps
   its own exit code.

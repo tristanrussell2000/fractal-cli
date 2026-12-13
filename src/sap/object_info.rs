@@ -80,8 +80,8 @@ pub struct ObjectInfoResult {
 /// Fetches an ADT object's metadata XML and extracts its short description.
 ///
 /// This requests the same URI as [`get_xml`]; unlike `get_xml`, the response is
-/// parsed and reduced to the first `description` attribute found anywhere in
-/// the document, matching `SapFractal`'s `get_object_info` behavior.
+/// parsed and reduced to the first `description` attribute found in the
+/// document outside a reference to another object, such as `adtcore:packageRef`.
 ///
 /// # Errors
 ///
@@ -114,7 +114,12 @@ fn parse_object_info(xml: &str, uri: &str) -> Result<ObjectInfoResult, ObjectInf
 
 /// Depth-first search for the first `description` attribute in the document,
 /// checking each element's own attributes before descending into its children.
+/// A reference element's description is the referenced object's, so it and
+/// its children are skipped.
 fn find_description(node: roxmltree::Node) -> Option<String> {
+    if node.tag_name().name().ends_with("Ref") {
+        return None;
+    }
     node.attributes()
         .find(|attr| attr.name() == "description")
         .map(|attr| attr.value().to_owned())
@@ -153,6 +158,15 @@ mod tests {
         let xml = r#"<class:abapClass xmlns:class="urn:test" xmlns:adtcore="urn:adt" adtcore:description="Namespaced description"/>"#;
         let info = parse_object_info(xml, "/uri").unwrap();
         assert_eq!(info.description, "Namespaced description");
+    }
+
+    #[test]
+    fn never_reports_the_package_description_as_the_objects() {
+        let xml = r#"<blue:wbobj xmlns:blue="urn:test" xmlns:adtcore="urn:adt" adtcore:name="ZSAMPLE">
+            <adtcore:packageRef adtcore:name="$TMP" adtcore:description="Temporary Objects"/>
+        </blue:wbobj>"#;
+        let error = parse_object_info(xml, "/uri").unwrap_err();
+        assert!(matches!(error, ObjectInfoError::NoDescription(_)));
     }
 
     #[test]

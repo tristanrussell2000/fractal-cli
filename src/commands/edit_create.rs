@@ -2,7 +2,10 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use super::{connect, edit_object_identity::EditObjectIdentityOutput};
+use super::{
+    connect, edit_lock_warning::still_locked_warning,
+    edit_object_identity::EditObjectIdentityOutput,
+};
 use crate::{
     cli::EditObjectCreateArgs,
     output::{OutputFormat, print_json},
@@ -38,6 +41,8 @@ pub struct EditObjectCreateOutput {
     description: String,
     transport: Option<String>,
     next_step: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
 }
 
 /// # Errors
@@ -166,6 +171,7 @@ fn map_object_creation_result(
         description: result.description,
         transport: result.transport,
         next_step,
+        warning: still_locked_warning(result.still_locked),
     }
 }
 
@@ -183,6 +189,9 @@ fn render_object_create_readable(result: &EditObjectCreateOutput) -> String {
         let _ = writeln!(output, "transport: {transport}");
     }
     let _ = writeln!(output, "status: created, inactive, no source written");
+    if let Some(warning) = &result.warning {
+        let _ = writeln!(output, "warning: {warning}");
+    }
     let _ = writeln!(output, "next: {}", result.next_step);
     output
 }
@@ -302,6 +311,7 @@ mod tests {
                 package: "ZPKG".to_owned(),
                 description: "Sample report".to_owned(),
                 transport: Some("AB1K900575".to_owned()),
+                still_locked: false,
             },
         );
 

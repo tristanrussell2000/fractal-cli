@@ -25,6 +25,7 @@ use super::{
         AdtEditTargetValidationError, EditableAdtObjectType, EditableAdtSourceIdentity,
         validate_adt_edit_target,
     },
+    metadata_object::MetadataObjectWriteError,
 };
 use crate::{
     reportable_error::{ReportableError, sap_http_status},
@@ -48,6 +49,9 @@ pub struct AdtObjectCreationResult {
     pub package: String,
     pub description: String,
     pub transport: Option<String>,
+    /// A write after the create left its lock behind; see
+    /// `still_locked_warning`.
+    pub still_locked: bool,
 }
 
 /// A failure while creating an editable ADT object.
@@ -91,6 +95,13 @@ pub enum AdtObjectCreationError {
         #[source]
         source: SapClientError,
     },
+    /// The object exists, but writing its description into it failed.
+    #[error("{} {} was created, but its description could not be stored: {source}", identity.object_type.as_str(), identity.name)]
+    DescriptionNotStored {
+        identity: Box<AdtObjectIdentity>,
+        #[source]
+        source: Box<MetadataObjectWriteError>,
+    },
 }
 
 impl ReportableError for AdtObjectCreationError {
@@ -106,6 +117,7 @@ impl ReportableError for AdtObjectCreationError {
             Self::CreateRequest { .. } => "edit_create_request_failed",
             Self::AlreadyExists { .. } => "edit_create_object_exists",
             Self::Verification { .. } => "edit_create_verification_failed",
+            Self::DescriptionNotStored { .. } => "edit_create_description_not_stored",
         }
     }
 
@@ -114,6 +126,7 @@ impl ReportableError for AdtObjectCreationError {
             Self::CreateRequest { source, .. }
             | Self::AlreadyExists { source, .. }
             | Self::Verification { source, .. } => Some(source),
+            Self::DescriptionNotStored { source, .. } => return source.status(),
             _ => None,
         })
     }
@@ -156,6 +169,10 @@ impl ReportableError for AdtObjectCreationError {
                 "SAP reported success but the object could not be read back; inspect it before retrying, because a second create would fail if the first one landed. Run `{}`.",
                 suggested_command::object_xml(&identity.object_uri)
             ),
+            Self::DescriptionNotStored { source, .. } => format!(
+                "The object exists, so do not create it again. Read it with `object xml`, add adtcore:description=\"...\" to the root element, and write it with `fractal edit set-xml`. {}",
+                source.hint().unwrap_or_default()
+            ),
         })
     }
 
@@ -174,7 +191,7 @@ impl ReportableError for AdtObjectCreationError {
                 &identity.name,
                 "active",
             )),
-            Self::Verification { identity, .. } => {
+            Self::Verification { identity, .. } | Self::DescriptionNotStored { identity, .. } => {
                 Some(suggested_command::object_xml(&identity.object_uri))
             }
             _ => None,
@@ -325,6 +342,7 @@ pub async fn create_validated_adt_object(
         package: package.to_owned(),
         description: description.to_owned(),
         transport,
+        still_locked: false,
     })
 }
 

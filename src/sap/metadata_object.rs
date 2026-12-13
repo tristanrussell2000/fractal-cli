@@ -170,6 +170,12 @@ impl MetadataAdtObjectType {
         }
     }
 
+    /// SAP creates a shell of these types without the description it was
+    /// sent, and refuses to save it until it has one.
+    const fn create_drops_description(self) -> bool {
+        matches!(self, Self::DataElement | Self::Domain | Self::TableType)
+    }
+
     /// The namespace prefix declared on the root element.
     const fn root_prefix(self) -> &'static str {
         match self {
@@ -322,7 +328,7 @@ impl ReportableError for MetadataObjectWriteError {
                     .unwrap_or_default()
             ),
             Self::DescriptionMissing(_) => {
-                "Add adtcore:description=\"...\" to the root element and write again. A newly created shell stores no description, so the document `object xml` returns has none, and SAP refuses to save without one."
+                "Add adtcore:description=\"...\" to the root element and write again; SAP refuses to save this object without one."
                     .to_owned()
             }
             Self::MessageClassUnreadable(_) => format!(
@@ -501,7 +507,8 @@ pub async fn create_metadata_object(
         return Err(AdtObjectCreationError::BlankDescription);
     }
 
-    let body = match (request.object_type, request.binding.as_ref()) {
+    let object_type = request.object_type;
+    let body = match (object_type, request.binding.as_ref()) {
         (MetadataAdtObjectType::ServiceBinding, Some(binding)) => {
             service_binding_payload(&identity.name, &package, description, binding)
         }
@@ -511,20 +518,75 @@ pub async fn create_metadata_object(
         (_, Some(_)) => return Err(AdtObjectCreationError::UnexpectedBindingDetails),
         (object_type, None) => creation_payload(object_type, &identity.name, &package, description),
     };
-    create_validated_adt_object(
+    let mut created = create_validated_adt_object(
         sap,
         policy,
         identity,
         AdtObjectCreatePayload {
-            collection_path: request.object_type.collection_path(),
-            media_type: request.object_type.media_type(),
+            collection_path: object_type.collection_path(),
+            media_type: object_type.media_type(),
             body: &body,
         },
         &package,
         description,
         transport,
     )
-    .await
+    .await?;
+    if object_type.create_drops_description() {
+        created.still_locked = store_description(
+            sap,
+            object_type,
+            &created.identity,
+            created.transport.as_deref(),
+            description,
+        )
+        .await
+        .map_err(|source| AdtObjectCreationError::DescriptionNotStored {
+            identity: Box::new(created.identity.clone()),
+            source: Box::new(source),
+        })?;
+    }
+    Ok(created)
+}
+
+/// Writes the description into a shell SAP created without one, returning
+/// whether the lock outlived the write.
+async fn store_description(
+    sap: &mut SapClient,
+    object_type: MetadataAdtObjectType,
+    identity: &AdtObjectIdentity,
+    transport: Option<&str>,
+    description: &str,
+) -> Result<bool, MetadataObjectWriteError> {
+    let shell = read_metadata_object(sap, identity, AdtVersion::Inactive).await?;
+    let xml = with_root_description(object_type, &shell, description);
+    let locked = with_object_lock(sap, &identity.object_uri, transport, async |sap, lock| {
+        write_locked_xml(sap, identity, object_type, lock, &xml).await
+    })
+    .await;
+    match locked {
+        Ok(released) => Ok(released.still_locked),
+        Err(LockedWorkError::Lock(error)) => Err(MetadataObjectWriteError::Session(error)),
+        Err(LockedWorkError::Work {
+            error,
+            still_locked,
+        }) => Err(error.abandoned_if(still_locked)),
+    }
+}
+
+/// The document with `adtcore:description` added to its root element.
+fn with_root_description(
+    object_type: MetadataAdtObjectType,
+    xml: &str,
+    description: &str,
+) -> String {
+    let (element, _) = object_type.root_element();
+    let root = format!("<{element} ");
+    xml.replacen(
+        &root,
+        &format!("{root}adtcore:description=\"{}\" ", xml_escape(description)),
+        1,
+    )
 }
 
 /// Deletes a metadata object, with the same guards as any other object.
@@ -1113,6 +1175,19 @@ mod tests {
         assert!(body.contains("<doma:domain"));
         assert!(body.contains("xmlns:doma=\"http://www.sap.com/dictionary/domain\""));
         assert!(body.contains("adtcore:type=\"DOMA/DD\""));
+    }
+
+    #[test]
+    fn puts_the_description_on_the_root_and_not_on_the_package_reference() {
+        let shell = r#"<?xml version="1.0" encoding="utf-8"?><blue:wbobj adtcore:name="ZSAMPLE_DE" xmlns:adtcore="http://www.sap.com/adt/core"><adtcore:packageRef adtcore:name="$TMP" adtcore:description="Temporary Objects"/></blue:wbobj>"#;
+        let xml = with_root_description(MetadataAdtObjectType::DataElement, shell, "A & B");
+
+        assert!(
+            xml.contains(
+                r#"<blue:wbobj adtcore:description="A &amp; B" adtcore:name="ZSAMPLE_DE""#
+            )
+        );
+        assert_eq!(xml.matches("adtcore:description").count(), 2);
     }
 
     #[test]
