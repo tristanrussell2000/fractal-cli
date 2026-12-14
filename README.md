@@ -237,7 +237,8 @@ Activation is a separate, explicit `edit activate` step that syntax-checks first
 verifies the result. It works for metadata objects too (`DTEL`, `DOMA`, `TTYP`, `MSAG`,
 `SRVB`), where there is no source to check and success is proved by reading the document
 back as active. `fractal delete` refuses when other objects still reference the target
-unless `--force` is given.
+unless `--force` is given, and when another user has unactivated work on it unless
+`--delete-staged` is given: that work goes with the object, and the journal does not keep it.
 
 An activated service binding is not yet a service. `fractal binding publish --name <SRVB>`
 registers it with the gateway, as OData V2 or V4 according to the binding, and confirms it by

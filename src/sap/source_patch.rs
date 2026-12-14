@@ -21,6 +21,10 @@ use crate::reportable_error::{ReportableError, sap_http_status};
 use crate::source_change::{LineEnding, SourceChangePlanError, plan_patch};
 use crate::suggested_command;
 
+use super::staged_work::{
+    StagedEditPolicy, StagedWorkError, StagedWorkTarget, refuse_when_staged_by_another,
+};
+
 /// One exact source replacement to preview or perform against an ADT object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdtSourcePatchRequest {
@@ -30,6 +34,9 @@ pub struct AdtSourcePatchRequest {
     pub replace: String,
     pub expected_sha256: Option<String>,
     pub transport: Option<String>,
+    /// What to do about an edit somebody else has staged here: patching it
+    /// would make their unactivated change the caller's.
+    pub staged_edits: StagedEditPolicy,
     /// Which class stream to patch. `None` means the object's only stream, or
     /// a class's `main`.
     pub include: Option<ClassInclude>,
@@ -78,6 +85,8 @@ pub enum AdtSourcePatchError {
     PackageNotAllowed(#[from] PackageAuthorizationError),
     #[error(transparent)]
     Session(#[from] AdtEditSessionError),
+    #[error(transparent)]
+    StagedByAnother(#[from] StagedWorkError),
     #[error("could not read the current editable source while its ADT lock was held: {0}")]
     LockedSourceRead(#[source] AdtSourceReadError),
     #[error("could not read the current editable source for a patch preview: {0}")]
@@ -112,6 +121,7 @@ impl AdtSourcePatchError {
             | Self::PreviewSourceRead(error)
             | Self::StoredSourceRead { source: error, .. } => error.sap_error(),
             Self::Session(error) => error.sap_error(),
+            Self::StagedByAnother(error) => error.sap_error(),
             Self::Validation(_) | Self::Patch { .. } => None,
         }
     }
@@ -124,6 +134,7 @@ impl ReportableError for AdtSourcePatchError {
             Self::Validation(error) => error.code(),
             Self::PackageNotAllowed(error) => error.code(),
             Self::Session(error) => error.code(),
+            Self::StagedByAnother(error) => error.code(),
             Self::Patch { source, .. } => source.code(),
             // A missing include keeps its own code: it is the one read failure
             // with an ordinary cause, and a caller has to be able to tell.
@@ -152,6 +163,7 @@ impl ReportableError for AdtSourcePatchError {
             Self::Validation(error) => error.hint()?,
             Self::PackageNotAllowed(error) => error.hint()?,
             Self::Session(error) => error.hint()?,
+            Self::StagedByAnother(error) => error.hint()?,
             Self::LockedSourceRead(error) | Self::PreviewSourceRead(error) => error.hint()?,
             // The pure planner cannot name the object, so the operation error —
             // the layer that validated the identity — adds the exact command
@@ -205,6 +217,7 @@ impl ReportableError for AdtSourcePatchError {
                 error.suggested_command()
             }
             Self::Session(error) => error.suggested_command(),
+            Self::StagedByAnother(error) => error.suggested_command(),
             Self::Patch { .. } | Self::Validation(_) => None,
         }
     }
@@ -245,6 +258,19 @@ pub async fn patch_adt_source_atomically(
         policy,
         &target.identity.name,
         &target.identity.object_uri,
+    )
+    .await?;
+    // Before the lock, so a refusal leaves none behind.
+    refuse_when_staged_by_another(
+        sap,
+        StagedWorkTarget {
+            object_uri: &target.identity.object_uri,
+            object_type: request.object_type.as_str(),
+            name: &target.identity.name,
+            include: target.identity.include,
+        },
+        &request.staged_edits,
+        request.expected_sha256.is_some(),
     )
     .await?;
     let saved = save_inactive_source_atomically(sap, &target, TargetSource::Exists, |original| {

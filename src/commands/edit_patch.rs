@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     cli::EditSourcePatchArgs,
-    commands::connect,
+    commands::{connect, staged_edit_policy},
     output::{OutputFormat, print_json},
     reported::Reported,
 };
@@ -65,6 +65,7 @@ pub async fn edit_source_patch(
     args: &EditSourcePatchArgs,
 ) -> Result<EditSourcePatchOutput, Reported> {
     let object_type = EditableAdtObjectType::parse(&args.object_type)?;
+    let (profile_name, profile, mut client) = connect(explicit_profile).await?;
     let request = AdtSourcePatchRequest {
         object_type,
         name: args.name.clone(),
@@ -72,9 +73,9 @@ pub async fn edit_source_patch(
         replace: args.replace.clone(),
         expected_sha256: args.expected_sha256.clone(),
         transport: args.transport.clone(),
+        staged_edits: staged_edit_policy(args.force, &profile.username),
         include: args.include.map(Into::into),
     };
-    let (profile_name, profile, mut client) = connect(explicit_profile).await?;
 
     if args.dry_run {
         let preview = preview_adt_source_patch(&client, &profile.edit_policy(), &request).await?;
@@ -252,6 +253,7 @@ mod tests {
             replace: "WRITE 'after'.".to_owned(),
             expected_sha256: None,
             transport: None,
+            staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
             include: None,
         }
     }

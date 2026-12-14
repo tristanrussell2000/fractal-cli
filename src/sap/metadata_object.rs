@@ -42,7 +42,7 @@ use super::{
         create_validated_adt_object, validate_package_name,
     },
     object_deletion::{
-        AdtObjectDeletionError, AdtObjectDeletionPreview, AdtObjectDeletionResult,
+        AdtObjectDeletionError, AdtObjectDeletionPreview, AdtObjectDeletionResult, DeletionGuards,
         delete_validated_adt_object, preview_validated_deletion,
     },
     object_family::AdtObjectFamily,
@@ -606,14 +606,14 @@ pub async fn delete_metadata_object(
     object_type: MetadataAdtObjectType,
     name: &str,
     transport: Option<&str>,
-    force: bool,
+    guards: &DeletionGuards,
     journal: Option<&Journal>,
 ) -> Result<AdtObjectDeletionResult, AdtObjectDeletionError> {
     let identity = metadata_object_identity(object_type, name, policy)?;
     let transport =
         canonicalize_transport_request(transport).map_err(AdtEditTargetValidationError::from)?;
 
-    delete_validated_adt_object(sap, policy, identity, transport, force, journal).await
+    delete_validated_adt_object(sap, policy, identity, transport, guards, journal).await
 }
 
 /// Reports what deleting a metadata object would do, without doing any of it.
@@ -628,13 +628,13 @@ pub async fn preview_metadata_object_deletion(
     object_type: MetadataAdtObjectType,
     name: &str,
     transport: Option<&str>,
-    force: bool,
+    guards: &DeletionGuards,
 ) -> Result<AdtObjectDeletionPreview, AdtObjectDeletionError> {
     let identity = metadata_object_identity(object_type, name, policy)?;
     let transport =
         canonicalize_transport_request(transport).map_err(AdtEditTargetValidationError::from)?;
 
-    preview_validated_deletion(sap, policy, identity, transport, force).await
+    preview_validated_deletion(sap, policy, identity, transport, guards).await
 }
 
 /// The result of writing a metadata object's XML back to SAP.

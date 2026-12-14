@@ -1000,6 +1000,8 @@ pub struct EditObjectCreateArgs {
     pub(crate) binding_type: Option<String>,
 }
 
+// Each flag is a separate override a harness rule or a reader must see by name.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Args)]
 pub struct ObjectDeleteArgs {
     /// Object type to delete. DEVC deletes a package, and only an empty one.
@@ -1014,6 +1016,12 @@ pub struct ObjectDeleteArgs {
     /// Delete even though other objects still reference this one.
     #[arg(long, default_value_t = false)]
     pub(crate) force: bool,
+    /// Delete even though another user has unactivated work on the object.
+    ///
+    /// Their work is lost: the journal keeps only the active version. Without
+    /// this, such a delete is refused and names who staged it.
+    #[arg(long, default_value_t = false)]
+    pub(crate) delete_staged: bool,
     /// Report what would be deleted, and what references it, without deleting.
     #[arg(long, default_value_t = false)]
     pub(crate) dry_run: bool,
@@ -1172,6 +1180,13 @@ pub struct EditSourcePatchArgs {
     /// Validate and preview the change without locking or writing the object.
     #[arg(long)]
     pub(crate) dry_run: bool,
+    /// Patch another user's unactivated edit anyway.
+    ///
+    /// The patch lands on their staged version and makes it yours, so your
+    /// next activation publishes their change. Without this, such a patch is
+    /// refused and names who staged it.
+    #[arg(long)]
+    pub(crate) force: bool,
 }
 
 #[derive(Debug, Args)]

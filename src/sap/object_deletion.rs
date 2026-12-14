@@ -13,6 +13,7 @@
 //! check, the where-used refusal, and the read-back.
 
 use super::package_authorization::{PackageAuthorizationError, authorize_object_package};
+use super::staged_work::{OthersStagedWork, StagedEditPolicy, StagedWorkError, staged_by_another};
 use crate::config::EditPolicy;
 use thiserror::Error;
 
@@ -54,6 +55,27 @@ pub struct AdtObjectDeletionRequest {
     pub transport: Option<String>,
     /// Delete even though other objects still reference this one.
     pub force: bool,
+    /// What to do about another user's unactivated work on the object.
+    pub staged_edits: StagedEditPolicy,
+}
+
+/// What a delete may proceed past.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletionGuards {
+    /// Other objects still referencing this one.
+    pub force: bool,
+    /// Another user's unactivated work, which the delete destroys and the
+    /// journal does not keep.
+    pub staged_edits: StagedEditPolicy,
+}
+
+impl AdtObjectDeletionRequest {
+    fn guards(&self) -> DeletionGuards {
+        DeletionGuards {
+            force: self.force,
+            staged_edits: self.staged_edits.clone(),
+        }
+    }
 }
 
 /// What a deletion would do, without doing any of it.
@@ -62,6 +84,8 @@ pub struct AdtObjectDeletionPreview {
     pub identity: AdtObjectIdentity,
     pub transport: Option<String>,
     pub direct_usages: Vec<String>,
+    /// Another user's unactivated work the delete would destroy.
+    pub staged_by_another: Option<OthersStagedWork>,
     pub would_delete: bool,
 }
 
@@ -96,6 +120,18 @@ pub enum AdtObjectDeletionError {
         name: String,
         usages: Vec<String>,
     },
+    #[error(
+        "{} has unactivated work by {}{} that deleting would destroy",
+        identity.name,
+        work.author,
+        work.include.map_or_else(String::new, |include| format!(" in its {} include", include.as_str()))
+    )]
+    StagedByAnother {
+        identity: Box<AdtObjectIdentity>,
+        work: OthersStagedWork,
+    },
+    #[error("could not tell whether another user has unactivated work on it: {0}")]
+    StagedRead(#[source] StagedWorkError),
     #[error("ADT edit session failed while deleting: {0}")]
     Session(#[source] AdtEditSessionError),
     /// SAP refuses to delete a binding whose service is still published.
@@ -165,6 +201,8 @@ impl ReportableError for AdtObjectDeletionError {
             Self::PackageNotAllowed(error) => error.code(),
             Self::UsageCheck(_) => "edit_delete_usage_check_failed",
             Self::ObjectInUse { .. } => "edit_delete_object_in_use",
+            Self::StagedByAnother { .. } => "edit_staged_by_another_user",
+            Self::StagedRead(error) => error.code(),
             Self::Session(error) if error.is_transport_refusal() => error.code(),
             Self::Session(_) => "edit_delete_lock_failed",
             Self::BindingPublished { .. } => "edit_delete_binding_published",
@@ -183,6 +221,7 @@ impl ReportableError for AdtObjectDeletionError {
         match self {
             Self::AbandonedLock(primary) => primary.status(),
             Self::UsageCheck(error) => error.status(),
+            Self::StagedRead(error) => error.status(),
             Self::PackageNotAllowed(error) => error.status(),
             Self::Session(error) => error.status(),
             Self::DeleteRequest { source, .. }
@@ -201,6 +240,11 @@ impl ReportableError for AdtObjectDeletionError {
                 "Deleting it would break {}. Remove those references first, or pass --force if they are already dead.",
                 summarize(usages)
             ),
+            Self::StagedByAnother { work, .. } => format!(
+                "Nothing was deleted. The journal keeps only the active version, so {}'s unactivated work would be lost for good. Ask them to activate or discard it, or pass --delete-staged to delete it anyway.",
+                work.author
+            ),
+            Self::StagedRead(error) => return error.hint(),
             Self::Session(error) => return error.hint(),
             Self::AbandonedLock(primary) => lock_left_hint(primary.hint()),
             Self::BindingPublished { identity, .. } => format!(
@@ -299,7 +343,7 @@ pub async fn preview_adt_object_deletion(
         policy,
         target.identity.into(),
         target.transport,
-        request.force,
+        &request.guards(),
     )
     .await
 }
@@ -315,17 +359,33 @@ pub async fn preview_validated_deletion(
     policy: &EditPolicy,
     object: AdtObjectIdentity,
     transport: Option<String>,
-    force: bool,
+    guards: &DeletionGuards,
 ) -> Result<AdtObjectDeletionPreview, AdtObjectDeletionError> {
     authorize_object_package(sap, policy, &object.name, &object.object_uri).await?;
     let direct_usages = direct_usages(sap, &object).await?;
+    let staged_by_another = others_staged_work(sap, &object, guards).await?;
 
     Ok(AdtObjectDeletionPreview {
-        would_delete: force || direct_usages.is_empty(),
+        would_delete: (guards.force || direct_usages.is_empty()) && staged_by_another.is_none(),
         identity: object,
         transport,
         direct_usages,
+        staged_by_another,
     })
+}
+
+/// Another user's unactivated work, unless the caller chose to destroy it.
+async fn others_staged_work(
+    sap: &SapClient,
+    identity: &AdtObjectIdentity,
+    guards: &DeletionGuards,
+) -> Result<Option<OthersStagedWork>, AdtObjectDeletionError> {
+    let StagedEditPolicy::Protect(caller) = &guards.staged_edits else {
+        return Ok(None);
+    };
+    staged_by_another(sap, &identity.object_uri, caller)
+        .await
+        .map_err(AdtObjectDeletionError::StagedRead)
 }
 
 /// Deletes one object and proves it is gone.
@@ -357,7 +417,7 @@ pub async fn delete_adt_object(
         policy,
         target.identity.into(),
         target.transport,
-        request.force,
+        &request.guards(),
         journal,
     )
     .await
@@ -382,16 +442,23 @@ pub async fn delete_validated_adt_object(
     policy: &EditPolicy,
     identity: AdtObjectIdentity,
     transport: Option<String>,
-    force: bool,
+    guards: &DeletionGuards,
     journal: Option<&Journal>,
 ) -> Result<AdtObjectDeletionResult, AdtObjectDeletionError> {
     authorize_object_package(sap, policy, &identity.name, &identity.object_uri).await?;
     let direct_usages = direct_usages(sap, &identity).await?;
-    if !direct_usages.is_empty() && !force {
+    if !direct_usages.is_empty() && !guards.force {
         return Err(AdtObjectDeletionError::ObjectInUse {
             name: identity.name.clone(),
             identity: Box::new(identity),
             usages: direct_usages,
+        });
+    }
+    // Before the lock, so a refusal leaves none behind.
+    if let Some(work) = others_staged_work(sap, &identity, guards).await? {
+        return Err(AdtObjectDeletionError::StagedByAnother {
+            identity: Box::new(identity),
+            work,
         });
     }
 
@@ -476,7 +543,7 @@ pub async fn delete_validated_adt_object(
         identity,
         transport,
         direct_usages,
-        forced: force,
+        forced: guards.force,
         name_still_locked,
     })
 }

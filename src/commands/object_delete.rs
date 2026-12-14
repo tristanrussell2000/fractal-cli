@@ -8,6 +8,7 @@ use super::{
     connect,
     dry_run::{ToWrite, announce},
     edit_object_identity::EditObjectIdentityOutput,
+    staged_edit_policy,
 };
 use crate::{
     cli::ObjectDeleteArgs,
@@ -15,10 +16,11 @@ use crate::{
     reported::Reported,
 };
 use fractal::sap::{
+    class_include::ClassInclude,
     metadata_object::{delete_metadata_object, preview_metadata_object_deletion},
     object_deletion::{
         AdtObjectDeletionPreview, AdtObjectDeletionRequest, AdtObjectDeletionResult,
-        delete_adt_object, preview_adt_object_deletion,
+        DeletionGuards, delete_adt_object, preview_adt_object_deletion,
     },
     object_family::AdtObjectFamily,
 };
@@ -41,6 +43,10 @@ pub struct EditObjectDeleteOutput {
     /// Objects SAP reports as genuine references. Non-empty on a completed
     /// delete only when `--force` overrode the refusal.
     direct_usages: Vec<String>,
+    /// Another user's unactivated work that a delete would destroy. Reported
+    /// by a dry run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    staged_by_another: Option<StagedByAnotherOutput>,
     /// The object is gone and this journal entry could not be completed, so it
     /// is stuck at `pending`. It still holds the content, which is what a
     /// restore needs.
@@ -49,6 +55,13 @@ pub struct EditObjectDeleteOutput {
     /// Present when the object is gone but its lock could not be released.
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct StagedByAnotherOutput {
+    author: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include: Option<&'static str>,
 }
 
 /// The delete landed but SAP still holds the name.
@@ -70,6 +83,10 @@ pub async fn object_delete(
     let object_type = AdtObjectFamily::parse(&args.object_type)?;
     let (profile_name, profile, mut client) = connect(explicit_profile).await?;
     let policy = &profile.edit_policy();
+    let guards = DeletionGuards {
+        force: args.force,
+        staged_edits: staged_edit_policy(args.delete_staged, &profile.username),
+    };
     // A dry run destroys nothing, so it records nothing.
     let journal = if args.no_journal || args.dry_run {
         None
@@ -83,7 +100,8 @@ pub async fn object_delete(
                 object_type,
                 name: args.name.clone(),
                 transport: args.transport.clone(),
-                force: args.force,
+                force: guards.force,
+                staged_edits: guards.staged_edits,
             };
             if args.dry_run {
                 let preview = preview_adt_object_deletion(&mut client, policy, &request).await?;
@@ -100,7 +118,7 @@ pub async fn object_delete(
                     object_type,
                     &args.name,
                     args.transport.as_deref(),
-                    args.force,
+                    &guards,
                 )
                 .await?;
                 return Ok(map_deletion_preview(profile_name, preview));
@@ -111,7 +129,7 @@ pub async fn object_delete(
                 object_type,
                 &args.name,
                 args.transport.as_deref(),
-                args.force,
+                &guards,
                 journal.as_ref(),
             )
             .await?;
@@ -147,6 +165,10 @@ fn map_deletion_preview(
         object: preview.identity.into(),
         transport: preview.transport,
         direct_usages: preview.direct_usages,
+        staged_by_another: preview.staged_by_another.map(|work| StagedByAnotherOutput {
+            author: work.author,
+            include: work.include.map(ClassInclude::as_str),
+        }),
         // A dry run records nothing, so it has nothing left incomplete.
         journal_entry_incomplete: None,
         warning: None,
@@ -164,6 +186,7 @@ fn map_deletion_result(profile: String, result: AdtObjectDeletionResult) -> Edit
         object: result.identity.into(),
         transport: result.transport,
         direct_usages: result.direct_usages,
+        staged_by_another: None,
         journal_entry_incomplete: result.journal_entry_incomplete,
         warning: name_still_locked_warning(result.name_still_locked),
     }
@@ -204,6 +227,16 @@ fn render_object_delete_readable(result: &EditObjectDeleteOutput) -> String {
         if result.forced {
             let _ = writeln!(output, "forced: references were overridden");
         }
+    }
+    if let Some(staged) = &result.staged_by_another {
+        let _ = writeln!(
+            output,
+            "unactivated work by {}{}: a delete destroys it",
+            staged.author,
+            staged
+                .include
+                .map_or_else(String::new, |include| format!(" in the {include} include"))
+        );
     }
     if result.direct_usages.is_empty() {
         let _ = writeln!(output, "referenced by: nothing");
@@ -288,6 +321,7 @@ mod tests {
                 identity: identity(),
                 transport: None,
                 direct_usages: vec!["ZCL_CALLER".to_owned()],
+                staged_by_another: None,
                 would_delete: false,
             },
         );

@@ -431,7 +431,10 @@ async fn deleting_a_metadata_object_is_guarded_by_where_used_like_any_other() {
         MetadataAdtObjectType::DataElement,
         "zsample_de",
         None,
-        false,
+        &fractal::sap::object_deletion::DeletionGuards {
+            force: false,
+            staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
+        },
         None,
     )
     .await
@@ -488,7 +491,10 @@ async fn a_deleted_metadata_object_must_read_back_as_gone() {
         MetadataAdtObjectType::DataElement,
         "zsample_de",
         None,
-        false,
+        &fractal::sap::object_deletion::DeletionGuards {
+            force: false,
+            staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
+        },
         None,
     )
     .await

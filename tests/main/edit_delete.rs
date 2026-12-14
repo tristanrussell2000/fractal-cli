@@ -48,6 +48,7 @@ fn deletion_request(force: bool, transport: Option<&str>) -> AdtObjectDeletionRe
         name: "zsample".to_owned(),
         transport: transport.map(str::to_owned),
         force,
+        staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
     }
 }
 
@@ -786,6 +787,7 @@ async fn a_journalled_class_delete_keeps_every_include() {
             name: "zcl_sample".to_owned(),
             transport: None,
             force: false,
+            staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
         },
         Some(&journal),
     )
@@ -901,4 +903,73 @@ async fn a_lock_that_will_not_release_after_a_delete_is_reported_not_failed() {
 
     assert!(result.name_still_locked);
     server.verify().await;
+}
+
+fn protecting(request: AdtObjectDeletionRequest) -> AdtObjectDeletionRequest {
+    AdtObjectDeletionRequest {
+        staged_edits: fractal::sap::staged_work::StagedEditPolicy::Protect("DEVELOPER".to_owned()),
+        ..request
+    }
+}
+
+async fn mount_staged_by_colleague(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path(OBJECT_PATH))
+        .and(query_param("version", "inactive"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"<?xml version="1.0" encoding="utf-8"?><program:abapProgram xmlns:program="urn:p" xmlns:adtcore="http://www.sap.com/adt/core" adtcore:name="ZSAMPLE" adtcore:version="inactive" adtcore:changedBy="COLLEAGUE"/>"#,
+        ))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn a_delete_over_another_users_staged_edit_is_refused_before_the_lock() {
+    // The journal keeps only the active version, so their work would be gone.
+    let server = MockServer::start().await;
+    mount_csrf_session(&server).await;
+    mount_usages(&server, no_usages()).await;
+    mount_staged_by_colleague(&server).await;
+    Mock::given(method("POST"))
+        .and(path(OBJECT_PATH))
+        .and(query_param("_action", "LOCK"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let mut client = SapClient::new(&profile(server.uri()), "password".to_owned()).unwrap();
+    let error = delete_adt_object(
+        &mut client,
+        &EditPolicy::namespaces_only(&["Z*"]),
+        &protecting(deletion_request(false, None)),
+        None,
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.code(), "edit_staged_by_another_user");
+    assert!(error.to_string().contains("COLLEAGUE"), "{error}");
+    assert!(error.hint().unwrap().contains("--delete-staged"));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_dry_run_names_another_users_staged_edit() {
+    let server = MockServer::start().await;
+    mount_csrf_session(&server).await;
+    mount_usages(&server, no_usages()).await;
+    mount_staged_by_colleague(&server).await;
+
+    let mut client = SapClient::new(&profile(server.uri()), "password".to_owned()).unwrap();
+    let preview = preview_adt_object_deletion(
+        &mut client,
+        &EditPolicy::namespaces_only(&["Z*"]),
+        &protecting(deletion_request(false, None)),
+    )
+    .await
+    .unwrap();
+
+    assert!(!preview.would_delete);
+    assert_eq!(preview.staged_by_another.unwrap().author, "COLLEAGUE");
 }

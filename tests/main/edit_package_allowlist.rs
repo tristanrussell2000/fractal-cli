@@ -62,6 +62,7 @@ fn deletion_request() -> AdtObjectDeletionRequest {
         name: "zsample".to_owned(),
         transport: None,
         force: false,
+        staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
     }
 }
 
@@ -73,6 +74,7 @@ fn patch_request() -> AdtSourcePatchRequest {
         replace: "new".to_owned(),
         expected_sha256: None,
         transport: None,
+        staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
         include: None,
     }
 }

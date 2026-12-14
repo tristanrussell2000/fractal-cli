@@ -11,6 +11,17 @@
   (`undo_messages_changed_since`) unless `--force`, which reports what it overrode. Long texts are
   guarded as in `message set`, and a transportable class needs `--transport`.
 
+### Fixed
+
+- **`edit patch` refuses to patch another user's unactivated edit**, naming them, as `edit set`
+  does (`edit_staged_by_another_user`). The patch made their change yours, published by your next
+  activation. `--force` or a matching `--expected-sha256` overrides it.
+- **`delete` refuses to delete an object another user has unactivated work on**, naming them.
+  Their work was destroyed with the object, and the journal keeps only the active version.
+  `--delete-staged` overrides it; a dry run reports it as `staged_by_another`.
+- `edit discard` with nothing of yours staged names whoever has work on the object, instead of
+  saying there is nothing to discard.
+
 ## 0.16.0
 
 ### Added

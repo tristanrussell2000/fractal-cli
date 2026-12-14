@@ -20,6 +20,7 @@ use super::{
     source_activation::{
         AdtSourceActivationError, AdtSourceActivationResult, activate_validated_adt_source,
     },
+    staged_work::{OthersStagedWork, staged_by_another},
     worklist::{AdtInactiveSourceProbeError, read_worklist},
 };
 use crate::reportable_error::{ReportableError, sap_http_status};
@@ -76,6 +77,16 @@ pub enum AdtInactiveSourceDiscardError {
         object_type: &'static str,
         name: String,
     },
+    #[error(
+        "{object_type} object '{name}' has nothing of yours to discard; {} has unactivated work on it{}",
+        work.author,
+        work.include.map_or_else(String::new, |include| format!(" in its {} include", include.as_str()))
+    )]
+    StagedByAnother {
+        object_type: &'static str,
+        name: String,
+        work: OthersStagedWork,
+    },
     #[error("could not read the active source while the discard lock was held: {0}")]
     ActiveSourceRead(#[source] AdtSourceReadError),
     #[error("could not read the inactive source while the discard lock was held: {0}")]
@@ -131,6 +142,7 @@ impl AdtInactiveSourceDiscardError {
             Self::RestoredSourceActivation(error) => error.sap_error(),
             Self::Validation(_)
             | Self::NoInactiveVersion { .. }
+            | Self::StagedByAnother { .. }
             | Self::RestoreVerificationMismatch { .. }
             | Self::ActiveSourceChanged { .. }
             | Self::RestoredStreamNotPublished { .. } => None,
@@ -168,6 +180,7 @@ impl ReportableError for AdtInactiveSourceDiscardError {
             ) => error.code(),
             Self::InactiveVersionProbe(_) => "edit_discard_inactive_probe_failed",
             Self::NoInactiveVersion { .. } => "edit_discard_no_inactive_source",
+            Self::StagedByAnother { .. } => "edit_staged_by_another_user",
             Self::ActiveSourceRead(_) => "edit_discard_active_read_failed",
             Self::InactiveSourceRead(_) => "edit_discard_inactive_read_failed",
             Self::RestoredSourceRead(_) => "edit_discard_restore_read_failed",
@@ -199,6 +212,10 @@ impl ReportableError for AdtInactiveSourceDiscardError {
             Self::NoInactiveVersion { .. } => {
                 "There are no visible unactivated changes to discard.".to_owned()
             }
+            Self::StagedByAnother { work, .. } => format!(
+                "Nothing was discarded. A discard removes only your own unactivated work; {}'s is theirs to activate or discard.",
+                work.author
+            ),
             Self::RestoreVerificationMismatch { identity, .. } => format!(
                 "The inactive source was overwritten but not activated because SAP did not preserve the active bytes exactly. Inspect both versions before continuing, starting with `{}`.",
                 suggested_command::edit_read(identity.object_type.as_str(), &identity.name, AdtVersion::Inactive.as_str())
@@ -248,7 +265,8 @@ impl ReportableError for AdtInactiveSourceDiscardError {
             Self::Session(error) => error.suggested_command(),
             Self::Validation(_)
             | Self::InactiveVersionProbe(_)
-            | Self::NoInactiveVersion { .. } => None,
+            | Self::NoInactiveVersion { .. }
+            | Self::StagedByAnother { .. } => None,
         }
     }
 }
@@ -315,6 +333,10 @@ pub async fn discard_inactive_adt_source(
             return Err(AdtInactiveSourceDiscardError::Session(error));
         }
         Err(LockedWorkError::Work {
+            error: AdtInactiveSourceDiscardError::NoInactiveVersion { object_type, name },
+            still_locked: false,
+        }) => return Err(nothing_of_yours(sap, &identity, object_type, name).await),
+        Err(LockedWorkError::Work {
             error,
             still_locked,
         }) => return Err(error.abandoned_if(still_locked)),
@@ -379,6 +401,25 @@ pub async fn discard_inactive_adt_source(
         sap_reported_activation_executed: activation.sap_reported_activation_executed,
         still_locked,
     })
+}
+
+/// Nothing of the caller's is staged. Whatever is staged belongs to somebody
+/// else, and saying whose is more use than "nothing to discard". A failed
+/// lookup keeps the plain answer.
+async fn nothing_of_yours(
+    sap: &SapClient,
+    identity: &EditableAdtSourceIdentity,
+    object_type: &'static str,
+    name: String,
+) -> AdtInactiveSourceDiscardError {
+    match staged_by_another(sap, &identity.object_uri, "").await {
+        Ok(Some(work)) => AdtInactiveSourceDiscardError::StagedByAnother {
+            object_type,
+            name,
+            work,
+        },
+        Ok(None) | Err(_) => AdtInactiveSourceDiscardError::NoInactiveVersion { object_type, name },
+    }
 }
 
 /// What one discarded stream is active as now, taken from reads the activation

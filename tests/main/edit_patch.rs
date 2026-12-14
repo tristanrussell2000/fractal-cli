@@ -45,6 +45,7 @@ fn patch_request() -> AdtSourcePatchRequest {
         replace: "'after'".to_owned(),
         expected_sha256: None,
         transport: None,
+        staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
         include: None,
     }
 }
@@ -724,6 +725,7 @@ fn class_patch(include: fractal::sap::class_include::ClassInclude) -> AdtSourceP
         replace: "'after'".to_owned(),
         expected_sha256: None,
         transport: None,
+        staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
         include: Some(include),
     }
 }
@@ -866,5 +868,33 @@ async fn a_multi_line_lf_anchor_patches_crlf_source_and_writes_crlf() {
     );
     assert_eq!(result.proposed.source, CRLF_PROPOSED);
     assert_eq!(result.stored.source, CRLF_PROPOSED);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_patch_over_another_users_staged_edit_is_refused_before_the_lock() {
+    // Patching their staged version would make their change the caller's, to
+    // be published by the caller's next activation.
+    let server = MockServer::start().await;
+    SESSION.mount_staged_work(&server, "COLLEAGUE").await;
+    SESSION
+        .lock_request(None)
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let profile = profile(server.uri());
+    let mut client = SapClient::new(&profile, "password".to_owned()).unwrap();
+    let request = AdtSourcePatchRequest {
+        staged_edits: fractal::sap::staged_work::StagedEditPolicy::Protect("DEVELOPER".to_owned()),
+        ..patch_request()
+    };
+    let error = patch_adt_source_atomically(&mut client, &profile.edit_policy(), &request)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.code(), "edit_staged_by_another_user");
+    assert!(error.message().contains("COLLEAGUE"), "{}", error.message());
     server.verify().await;
 }

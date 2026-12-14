@@ -211,6 +211,67 @@ pub async fn class_has_include(
     }))
 }
 
+/// Another user's unactivated work on an object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OthersStagedWork {
+    pub author: String,
+    /// The class include it is staged in, for a class.
+    pub include: Option<ClassInclude>,
+}
+
+/// Whoever other than `caller` has unactivated work on an object, in any of a
+/// class's includes. An edit with no author recorded counts as another user's.
+///
+/// # Errors
+///
+/// Returns [`StagedWorkError`] when the object cannot be read or parsed.
+pub async fn staged_by_another(
+    sap: &SapClient,
+    object_uri: &str,
+    caller: &str,
+) -> Result<Option<OthersStagedWork>, StagedWorkError> {
+    let xml = sap
+        .get_text_with_query(object_uri, &[("version", AdtVersion::Inactive.as_str())])
+        .await?;
+    others_staged_in(&xml, caller)
+}
+
+/// A class document lists its includes, each with its own layer and author;
+/// any other document carries both on its root.
+fn others_staged_in(xml: &str, caller: &str) -> Result<Option<OthersStagedWork>, StagedWorkError> {
+    let document = parse_adt_document(xml)?;
+    let root = document.root_element();
+    let includes: Vec<_> = root
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "include")
+        .collect();
+    let staged: Vec<(Option<ClassInclude>, Option<String>)> = if includes.is_empty() {
+        if declared_version(root).as_deref() == Some(ACTIVE) {
+            Vec::new()
+        } else {
+            vec![(None, find_non_empty_attribute(root, "changedBy"))]
+        }
+    } else {
+        includes
+            .into_iter()
+            .filter(|node| declared_version(*node).as_deref() == Some("inactive"))
+            .filter_map(|node| {
+                let include = ClassInclude::parse(find_attribute_value(node, "includeType")?)?;
+                Some((Some(include), find_non_empty_attribute(node, "changedBy")))
+            })
+            .collect()
+    };
+    Ok(staged
+        .into_iter()
+        .find_map(|(include, author)| match author {
+            Some(author) if author.eq_ignore_ascii_case(caller) => None,
+            author => Some(OthersStagedWork {
+                author: author.unwrap_or_else(|| "another user".to_owned()),
+                include,
+            }),
+        }))
+}
+
 /// Refuses a whole-document write that would replace somebody else's staged edit.
 ///
 /// Reads nothing when the answer could not change the outcome, so the extra
@@ -296,5 +357,35 @@ mod tests {
                 author: Some("COLLEAGUE".to_owned()),
             }]
         );
+    }
+
+    const CLASS: &str = r#"<class:abapClass xmlns:class="http://www.sap.com/adt/oo/classes" xmlns:adtcore="http://www.sap.com/adt/core" adtcore:version="inactive" adtcore:changedBy="DEVELOPER"><class:include class:includeType="main" adtcore:version="inactive" adtcore:changedBy="DEVELOPER"/><class:include class:includeType="implementations" adtcore:version="inactive" adtcore:changedBy="COLLEAGUE"/></class:abapClass>"#;
+
+    #[test]
+    fn a_class_is_judged_by_its_includes_not_its_root() {
+        let work = others_staged_in(CLASS, "developer").unwrap().unwrap();
+        assert_eq!(work.author, "COLLEAGUE");
+        assert_eq!(work.include, Some(ClassInclude::Implementations));
+    }
+
+    #[test]
+    fn another_object_is_judged_by_its_root() {
+        let program = |version: &str, author: &str| {
+            format!(
+                r#"<program:abapProgram xmlns:program="urn:p" xmlns:adtcore="http://www.sap.com/adt/core" adtcore:version="{version}" adtcore:changedBy="{author}"/>"#
+            )
+        };
+        assert_eq!(
+            others_staged_in(&program("active", "COLLEAGUE"), "DEVELOPER").unwrap(),
+            None
+        );
+        assert_eq!(
+            others_staged_in(&program("inactive", "DEVELOPER"), "DEVELOPER").unwrap(),
+            None
+        );
+        let work = others_staged_in(&program("inactive", "COLLEAGUE"), "DEVELOPER")
+            .unwrap()
+            .unwrap();
+        assert_eq!((work.author.as_str(), work.include), ("COLLEAGUE", None));
     }
 }
