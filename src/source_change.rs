@@ -205,17 +205,8 @@ pub fn plan_patch(
     if find.is_empty() {
         return Err(SourceChangePlanError::EmptyFind);
     }
-    if !is_sha256(expected_sha256) {
-        return Err(SourceChangePlanError::InvalidExpectedSha256);
-    }
-
+    verify_expected_sha256(Some(expected_sha256), source)?;
     let original_sha256 = source_sha256(source);
-    if !expected_sha256.eq_ignore_ascii_case(&original_sha256) {
-        return Err(SourceChangePlanError::SourceHashMismatch {
-            expected: expected_sha256.to_ascii_lowercase(),
-            actual: original_sha256,
-        });
-    }
 
     // An exact match always wins, so a caller who copied the stored line
     // endings gets exactly what they asked for. Otherwise, when the source
@@ -288,18 +279,8 @@ pub fn plan_source_replacement_allowing_blank(
     replacement_source: &str,
     expected_sha256: Option<&str>,
 ) -> Result<SourceReplacementPlan, SourceChangePlanError> {
+    verify_expected_sha256(expected_sha256, current_source)?;
     let original_sha256 = source_sha256(current_source);
-    if let Some(expected_sha256) = expected_sha256 {
-        if !is_sha256(expected_sha256) {
-            return Err(SourceChangePlanError::InvalidExpectedSha256);
-        }
-        if !expected_sha256.eq_ignore_ascii_case(&original_sha256) {
-            return Err(SourceChangePlanError::SourceHashMismatch {
-                expected: expected_sha256.to_ascii_lowercase(),
-                actual: original_sha256,
-            });
-        }
-    }
 
     if replacement_source == current_source {
         return Err(SourceChangePlanError::SourceReplacementNoChanges);

@@ -21,6 +21,9 @@
   `--delete-staged` overrides it; a dry run reports it as `staged_by_another`.
 - `edit discard` with nothing of yours staged names whoever has work on the object, instead of
   saying there is nothing to discard.
+- `edit set-xml` on a profile with a package allowlist: a failed read of the object before the
+  write was reported as `edit_xml_verification_failed`, "the write may have been applied", though
+  nothing was written. It is now `object_package_lookup_failed`, like every other write.
 
 ## 0.16.0
 

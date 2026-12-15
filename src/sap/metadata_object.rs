@@ -11,9 +11,7 @@
 //! [`super::object_creation`] and [`super::object_deletion`]); only the
 //! identity and the creation payload live here.
 
-use super::package_authorization::{
-    PackageAuthorizationError, authorize_known_package, package_of_object_xml,
-};
+use super::package_authorization::{PackageAuthorizationError, authorize_object_package};
 use super::staged_work::{
     StagedEditPolicy, StagedWorkError, StagedWorkTarget, refuse_when_staged_by_another,
 };
@@ -706,20 +704,7 @@ pub async fn write_metadata_object(
     // The package guard has to answer before the lock, so a refusal never
     // leaves one behind. That costs its own read, and only when a profile
     // actually restricts packages.
-    if policy.restricts_packages() {
-        // The package is a property of the object, not of a pending edit.
-        let current = read_metadata_object(sap, &identity, AdtVersion::Active).await?;
-        let package = package_of_object_xml(&current)
-            .map_err(|source| PackageAuthorizationError::Parse {
-                name: identity.name.clone(),
-                source,
-            })?
-            .ok_or_else(|| PackageAuthorizationError::PackageUnknown {
-                name: identity.name.clone(),
-                object_uri: identity.object_uri.clone(),
-            })?;
-        authorize_known_package(policy, &identity.name, &package)?;
-    }
+    authorize_object_package(sap, policy, &identity.name, &identity.object_uri).await?;
 
     // Before the lock
     refuse_when_staged_by_another(

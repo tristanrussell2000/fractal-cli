@@ -580,9 +580,7 @@ fn check_writable(
             master_language: document.master_language.clone(),
         });
     }
-    if policy.restricts_packages() {
-        authorize_known_package(policy, &document.name, &document.package)?;
-    }
+    authorize_known_package(policy, &document.name, &document.package)?;
     if transport.is_none() && !document.package.starts_with('$') {
         return Err(MessageClassError::TransportRequired {
             name: document.name.clone(),
