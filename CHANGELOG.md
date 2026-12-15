@@ -13,6 +13,13 @@
 
 ### Fixed
 
+- **Activating a class reports each include's SHA-256, not only the main include's.** The
+  top-level hashes were always the main include's, so after writing another include an agent
+  passed the wrong one to `--expected-sha256` and the next write was refused. The readable output
+  prints `published <include>: SHA-256 …` per include. In JSON, a class (also as a member of a
+  grouped activation) leaves out the top-level `inactive_sha256_before`, `active_sha256_after` and
+  byte counts; `published` carries each include's hashes, and in a group it changes from a list of
+  names to a list of objects.
 - **An error on a class include suggests reading that include.** A missed anchor, a stale
   `--expected-sha256` or an unverified write from `edit patch` or `edit set --include
   implementations` suggested `edit read` without `--include`, so the caller read the main class

@@ -16,12 +16,14 @@ use fractal::sap::group_activation::{
 };
 use fractal::sap::{
     activation_request::AdtActivationMessage,
+    editable_source::EditableAdtObjectType,
     metadata_activation::{
         MetadataObjectActivationRequest, MetadataObjectActivationResult, activate_metadata_object,
     },
     object_family::AdtObjectFamily,
     source_activation::{
-        AdtSourceActivationRequest, AdtSourceActivationResult, activate_adt_source,
+        AdtSourceActivationRequest, AdtSourceActivationResult, PublishedInclude,
+        activate_adt_source,
     },
     source_check::AdtSourceCheckMessage,
 };
@@ -62,8 +64,11 @@ pub struct EditActivationOutput {
     #[serde(flatten)]
     object: EditObjectIdentityOutput,
     transport: Option<String>,
-    active_sha256_after: String,
-    active_bytes_after: usize,
+    /// Absent for a class: each include has its own, in `published`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_sha256_after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_bytes_after: Option<usize>,
     /// The activation landed and this journal entry could not be completed, so
     /// it is stuck at `pending`. The object is activated either way; the entry
     /// still holds the previous version and `undo` will take it with `--force`.
@@ -86,8 +91,10 @@ pub struct SourceActivationDetails {
     precheck_warnings: usize,
     precheck_infos: usize,
     precheck_messages: Vec<EditActivationDiagnosticOutput>,
-    inactive_sha256_before: String,
-    inactive_bytes_before: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inactive_sha256_before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inactive_bytes_before: Option<usize>,
     active_matches_inactive: bool,
     inactive_version_exists_after: bool,
     /// For a class: each include this activation published, verified.
@@ -104,6 +111,16 @@ pub struct PublishedIncludeOutput {
     include: &'static str,
     inactive_sha256_before: String,
     active_sha256_after: String,
+}
+
+impl From<PublishedInclude> for PublishedIncludeOutput {
+    fn from(published: PublishedInclude) -> Self {
+        Self {
+            include: published.include.as_str(),
+            inactive_sha256_before: published.inactive.sha256,
+            active_sha256_after: published.active.sha256,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -191,10 +208,11 @@ pub struct GroupMemberOutput {
     status: &'static str,
     activated: bool,
     verified: bool,
+    /// Absent for a class: each include has its own, in `published`.
     #[serde(skip_serializing_if = "Option::is_none")]
     active_sha256_after: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    published: Vec<&'static str>,
+    published: Vec<PublishedIncludeOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     journal_entry_incomplete: Option<String>,
     activation_messages: Vec<EditActivationDiagnosticOutput>,
@@ -274,11 +292,14 @@ fn map_group_activation_result(
                 status: member.outcome.as_str(),
                 activated: member.outcome == GroupOutcome::Activated,
                 verified: member.outcome == GroupOutcome::Activated,
-                active_sha256_after: member.active_after.map(|active| active.sha256),
+                active_sha256_after: member
+                    .active_after
+                    .filter(|_| member.identity.object_type != EditableAdtObjectType::Class)
+                    .map(|active| active.sha256),
                 published: member
                     .published
-                    .iter()
-                    .map(|include| include.include.as_str())
+                    .into_iter()
+                    .map(PublishedIncludeOutput::from)
                     .collect(),
                 journal_entry_incomplete: member.journal_entry_incomplete,
                 activation_messages: member.messages.into_iter().map(diagnostic).collect(),
@@ -359,6 +380,8 @@ fn map_source_activation_result(
     profile: String,
     result: AdtSourceActivationResult,
 ) -> EditActivationOutput {
+    let whole = (result.identity.object_type != EditableAdtObjectType::Class)
+        .then_some((result.inactive, result.active));
     EditActivationOutput {
         ok: true,
         profile,
@@ -367,8 +390,8 @@ fn map_source_activation_result(
         verified: true,
         object: result.identity.into(),
         transport: result.transport,
-        active_sha256_after: result.active.sha256,
-        active_bytes_after: result.active.bytes,
+        active_sha256_after: whole.as_ref().map(|(_, active)| active.sha256.clone()),
+        active_bytes_after: whole.as_ref().map(|(_, active)| active.bytes),
         journal_entry_incomplete: result.journal_entry_incomplete,
         source_details: Some(SourceActivationDetails {
             precheck_clean: result.precheck.clean,
@@ -381,18 +404,14 @@ fn map_source_activation_result(
                 .into_iter()
                 .map(map_precheck_message)
                 .collect(),
-            inactive_sha256_before: result.inactive.sha256,
-            inactive_bytes_before: result.inactive.bytes,
+            inactive_sha256_before: whole.as_ref().map(|(inactive, _)| inactive.sha256.clone()),
+            inactive_bytes_before: whole.as_ref().map(|(inactive, _)| inactive.bytes),
             active_matches_inactive: true,
             inactive_version_exists_after: false,
             published: result
                 .published
                 .into_iter()
-                .map(|published| PublishedIncludeOutput {
-                    include: published.include.as_str(),
-                    inactive_sha256_before: published.inactive.sha256,
-                    active_sha256_after: published.active.sha256,
-                })
+                .map(PublishedIncludeOutput::from)
                 .collect(),
             staged_by_others: result.staged_by_others.map(|staged| {
                 staged
@@ -426,8 +445,8 @@ fn map_metadata_activation_result(
         verified: true,
         object: result.identity.into(),
         transport: result.transport,
-        active_sha256_after: source_sha256(&result.active_xml),
-        active_bytes_after: result.active_xml.len(),
+        active_sha256_after: Some(source_sha256(&result.active_xml)),
+        active_bytes_after: Some(result.active_xml.len()),
         journal_entry_incomplete: result.journal_entry_incomplete,
         // No source to pre-check and no inactive snapshot to compare against.
         source_details: None,
@@ -491,23 +510,22 @@ fn render_activation_readable(result: &EditActivationOutput) -> String {
             "precheck: {} error(s), {} warning(s), {} info message(s)",
             details.precheck_errors, details.precheck_warnings, details.precheck_infos
         );
-        let _ = writeln!(
-            output,
-            "inactive SHA-256 before: {}",
-            details.inactive_sha256_before
-        );
+        if let Some(before) = &details.inactive_sha256_before {
+            let _ = writeln!(output, "inactive SHA-256 before: {before}");
+        }
     }
-    let _ = writeln!(
-        output,
-        "active SHA-256 after: {}",
-        result.active_sha256_after
-    );
+    if let Some(after) = &result.active_sha256_after {
+        let _ = writeln!(output, "active SHA-256 after: {after}");
+    }
     if let Some(details) = &result.source_details {
         let _ = writeln!(output, "active source matches inactive source: true");
         let _ = writeln!(output, "inactive version exists after: false");
-        if !details.published.is_empty() {
-            let names: Vec<&str> = details.published.iter().map(|p| p.include).collect();
-            let _ = writeln!(output, "published: {}", names.join(", "));
+        for published in &details.published {
+            let _ = writeln!(
+                output,
+                "published {}: SHA-256 {}",
+                published.include, published.active_sha256_after
+            );
         }
         if let Some(staged) = details.staged_by_others.as_ref().filter(|s| !s.is_empty()) {
             let names: Vec<String> = staged
@@ -660,8 +678,16 @@ mod tests {
                 include: None,
             },
             outcome: GroupOutcome::Activated,
-            active_after: None,
-            published: Vec::new(),
+            active_after: Some(AdtSourceSnapshot::from_parts(
+                String::new(),
+                "main".to_owned(),
+                0,
+            )),
+            published: vec![fractal::sap::source_activation::PublishedInclude {
+                include: fractal::sap::class_include::ClassInclude::Testclasses,
+                inactive: AdtSourceSnapshot::from_parts(String::new(), "tests".to_owned(), 0),
+                active: AdtSourceSnapshot::from_parts(String::new(), "tests".to_owned(), 0),
+            }],
             messages: Vec::new(),
             journal_entry_incomplete: None,
         };
@@ -685,6 +711,9 @@ mod tests {
             assert_eq!(object["status"], "activated_verified");
             assert_eq!(object["activated"], true);
             assert_eq!(object["verified"], true);
+            assert!(object.get("active_sha256_after").is_none());
+            assert_eq!(object["published"][0]["include"], "testclasses");
+            assert_eq!(object["published"][0]["active_sha256_after"], "tests");
         }
     }
 
@@ -764,12 +793,17 @@ mod tests {
         assert_eq!(json["precheck_warnings"], 1);
         assert_eq!(json["sap_reported_activation_executed"], true);
         assert_eq!(json["published"][0]["include"], "implementations");
+        assert_eq!(json["published"][0]["active_sha256_after"], "e1a8");
+        // A class's top-level hash would be its main include's, whichever was written.
+        assert!(json.get("active_sha256_after").is_none());
+        assert!(json.get("inactive_sha256_before").is_none());
         assert_eq!(json["staged_by_others"][0]["user"], "COLLEAGUE");
         let readable = render_activation_readable(&output);
         assert!(readable.contains("status: activated and verified"));
         assert!(readable.contains("warning line 8: Obsolete statement"));
         assert!(readable.contains("info Class ZCL_SAMPLE: Activation completed"));
-        assert!(readable.contains("published: implementations"));
+        assert!(readable.contains("published implementations: SHA-256 e1a8"));
+        assert!(!readable.contains("active SHA-256 after"));
         assert!(readable.contains("still staged by others, not activated: main (COLLEAGUE)"));
     }
 }
