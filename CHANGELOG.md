@@ -13,6 +13,10 @@
 
 ### Fixed
 
+- **`object versions` and `object version` work on behaviour definitions, service definitions,
+  metadata extensions and tables.** SAP links their history from the parent folder
+  (`./<name>/source/main/versions`); Fractal appended that to the object's URI, doubling the name,
+  and got a 404.
 - **`object search --kind` finds objects beyond SAP's first 500 hits.** The kind was filtered
   locally after SAP's cap, so `object search 'Z*' --kind PROG` found no programs when the first
   500 hits were other types. SAP now filters by type before the cap. `--kind ENHS` also finds

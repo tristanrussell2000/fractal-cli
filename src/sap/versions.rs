@@ -202,7 +202,9 @@ pub fn unified_diff(old_label: &str, new_label: &str, old: &str, new: &str) -> S
 }
 
 /// The version list's URI from the object's own document. A class links one
-/// per include; the others link one.
+/// per include; the others link one. SAP writes the link relative to the
+/// object (`source/main/versions`) or, for some types, to its parent folder
+/// (`./<name>/source/main/versions`).
 fn versions_uri(
     object_uri: &str,
     document: &str,
@@ -232,11 +234,15 @@ fn versions_uri(
                 .then(|| links.into_iter().next())
                 .flatten()
         });
+    let object_uri = object_uri.trim_end_matches('/');
     Ok(chosen.map(|href| {
         if href.starts_with('/') {
             href
+        } else if let Some(from_parent) = href.strip_prefix("./") {
+            let parent = object_uri.rsplit_once('/').map_or("", |(parent, _)| parent);
+            format!("{parent}/{from_parent}")
         } else {
-            format!("{}/{href}", object_uri.trim_end_matches('/'))
+            format!("{object_uri}/{href}")
         }
     }))
 }
@@ -366,6 +372,21 @@ mod tests {
             Some("/sap/bc/adt/ddic/ddl/sources/zsample_v/versions")
         );
         assert_eq!(versions_uri(uri, "<x/>", None).unwrap(), None);
+    }
+
+    #[test]
+    fn a_link_from_the_parent_folder_is_not_appended_to_the_object() {
+        let behaviour = r#"<blue:blueSource xmlns:blue="http://www.sap.com/wbobj/blue" xmlns:atom="http://www.w3.org/2005/Atom"><atom:link href="./zsample_bdef/source/main/versions" rel="http://www.sap.com/adt/relations/versions"/></blue:blueSource>"#;
+        assert_eq!(
+            versions_uri(
+                "/sap/bc/adt/bo/behaviordefinitions/zsample_bdef",
+                behaviour,
+                None
+            )
+            .unwrap()
+            .as_deref(),
+            Some("/sap/bc/adt/bo/behaviordefinitions/zsample_bdef/source/main/versions")
+        );
     }
 
     #[test]
