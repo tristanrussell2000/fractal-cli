@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use crate::{
-    cli::{ObjectShowArgs, ObjectShowTypeArg},
+    cli::ObjectShowArgs,
     commands::{connect, render_version, tabular},
     output::{OutputFormat, print_json},
     reported::Reported,
@@ -16,6 +16,7 @@ use fractal::sap::{
         DataElementTypeSource, DdicTypeError, DdicTypeInfo, DdicTypeOptions, get_ddic_type,
     },
     metadata_object::MetadataAdtObjectType,
+    repository_kind::RepositoryKind,
 };
 
 #[derive(Debug, Serialize)]
@@ -56,32 +57,66 @@ impl ReportableError for UnknownDdicObject {
     }
 }
 
+/// Which read shows a type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    Type(MetadataAdtObjectType),
+    FieldList,
+    Cds,
+}
+
+impl Reader {
+    fn parse(value: &str) -> Result<Self, ShowTypeError> {
+        match RepositoryKind::parse(value) {
+            Ok(RepositoryKind::Dtel) => Ok(Self::Type(MetadataAdtObjectType::DataElement)),
+            Ok(RepositoryKind::Doma) => Ok(Self::Type(MetadataAdtObjectType::Domain)),
+            Ok(RepositoryKind::Stru | RepositoryKind::Tabl | RepositoryKind::View) => {
+                Ok(Self::FieldList)
+            }
+            Ok(RepositoryKind::Ddls) => Ok(Self::Cds),
+            _ => Err(ShowTypeError(value.to_owned())),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("object show does not read type '{0}'")]
+pub struct ShowTypeError(String);
+
+impl ReportableError for ShowTypeError {
+    fn code(&self) -> &'static str {
+        "unsupported_object_type"
+    }
+
+    fn hint(&self) -> Option<String> {
+        Some(
+            "Use DTEL, DOMA, STRU, TABL, VIEW or DDLS, or leave out --type to detect it."
+                .to_owned(),
+        )
+    }
+}
+
 pub async fn object_show(
     explicit_profile: Option<&str>,
     args: &ObjectShowArgs,
 ) -> Result<ObjectShowOutput, Reported> {
+    let reader = args.object_type.as_deref().map(Reader::parse).transpose()?;
     let (profile_name, _profile, mut client) = connect(explicit_profile).await?;
     let version = args.version.into();
 
-    let info = match args.object_type {
-        Some(ObjectShowTypeArg::Stru) => ShowInfo::Structure(Box::new(
+    let info = match reader {
+        Some(Reader::FieldList) => ShowInfo::Structure(Box::new(
             get_ddic_structure(&mut client, &args.name, version).await?,
         )),
-        Some(ObjectShowTypeArg::Ddls) => {
+        Some(Reader::Cds) => {
             require_active(version)?;
             ShowInfo::Cds(Box::new(
                 get_cds_entity(&client, &args.name, args.annotations).await?,
             ))
         }
-        Some(object_type) => {
+        Some(Reader::Type(object_type)) => {
             let options = DdicTypeOptions {
-                object_type: Some(match object_type {
-                    ObjectShowTypeArg::Dtel => MetadataAdtObjectType::DataElement,
-                    ObjectShowTypeArg::Doma => MetadataAdtObjectType::Domain,
-                    ObjectShowTypeArg::Stru | ObjectShowTypeArg::Ddls => {
-                        unreachable!("handled above")
-                    }
-                }),
+                object_type: Some(object_type),
                 resolve_domain: !args.no_resolve,
                 version,
             };
@@ -601,7 +636,14 @@ mod tests {
             ])
             .unwrap(),
         );
-        assert_eq!(args.object_type, Some(ObjectShowTypeArg::Doma));
+        assert_eq!(
+            args.object_type
+                .as_deref()
+                .map(Reader::parse)
+                .unwrap()
+                .unwrap(),
+            Reader::Type(MetadataAdtObjectType::Domain)
+        );
         assert!(args.no_resolve);
     }
 

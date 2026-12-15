@@ -12,7 +12,10 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
-use super::{editable_source::EditableAdtObjectType, metadata_object::MetadataAdtObjectType};
+use super::{
+    editable_source::EditableAdtObjectType, metadata_object::MetadataAdtObjectType,
+    repository_kind::RepositoryKind,
+};
 use crate::{reportable_error::ReportableError, suggested_command};
 
 /// Which family an object type belongs to.
@@ -32,25 +35,28 @@ impl AdtObjectFamily {
     /// Returns [`UnsupportedObjectTypeError`] when the type belongs to neither
     /// family, naming both sets rather than only the one tried first.
     pub fn parse(value: &str) -> Result<Self, UnsupportedObjectTypeError> {
-        EditableAdtObjectType::parse(value).map_or_else(
-            |_| {
-                MetadataAdtObjectType::parse(value)
-                    .map(Self::Metadata)
-                    .map_err(|_| UnsupportedObjectTypeError(value.to_owned()))
-            },
-            |source| Ok(Self::Source(source)),
-        )
+        let unsupported = || UnsupportedObjectTypeError(value.to_owned());
+        let kind = RepositoryKind::parse(value).map_err(|_| unsupported())?;
+        EditableAdtObjectType::try_from(kind)
+            .map(Self::Source)
+            .or_else(|_| MetadataAdtObjectType::try_from(kind).map(Self::Metadata))
+            .map_err(|_| unsupported())
     }
 }
 
 impl AdtObjectFamily {
+    #[must_use]
+    pub const fn repository_kind(self) -> RepositoryKind {
+        match self {
+            Self::Source(object_type) => object_type.repository_kind(),
+            Self::Metadata(object_type) => object_type.repository_kind(),
+        }
+    }
+
     /// The logical type name, spelled once in [`RepositoryKind`].
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Source(object_type) => object_type.as_str(),
-            Self::Metadata(object_type) => object_type.as_str(),
-        }
+        self.repository_kind().as_str()
     }
 }
 
@@ -106,6 +112,12 @@ mod tests {
             AdtObjectFamily::parse("DOMA").unwrap(),
             AdtObjectFamily::Metadata(MetadataAdtObjectType::Domain)
         );
+        // As `object search` prints them.
+        for (typed, name) in [("PROG/P", "PROG"), ("TABL/DS", "STRU"), ("DTEL/DE", "DTEL")] {
+            assert_eq!(AdtObjectFamily::parse(typed).unwrap().as_str(), name);
+        }
+        // A kind, but in neither family.
+        assert!(AdtObjectFamily::parse("DEVC/K").is_err());
     }
 
     #[test]

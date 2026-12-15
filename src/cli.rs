@@ -805,9 +805,9 @@ pub enum ObjectCommand {
 pub struct ObjectShowArgs {
     /// Data element, domain, structure, table, view or CDS entity name.
     pub(crate) name: String,
-    /// Skip detection and read this type directly.
-    #[arg(long = "type", value_enum)]
-    pub(crate) object_type: Option<ObjectShowTypeArg>,
+    /// Skip detection and read this type directly: DTEL, DOMA, STRU, TABL, VIEW, or DDLS for a CDS entity.
+    #[arg(long = "type")]
+    pub(crate) object_type: Option<String>,
     /// Report the data element alone, without reading its domain. Means
     /// nothing for a domain or a structure.
     #[arg(long, default_value_t = false)]
@@ -822,18 +822,6 @@ pub struct ObjectShowArgs {
     /// the reported version says which arrived.
     #[arg(long, value_enum, default_value = "active")]
     pub(crate) version: VersionArg,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum ObjectShowTypeArg {
-    /// Data element.
-    Dtel,
-    /// Domain.
-    Doma,
-    /// Structure.
-    Stru,
-    /// CDS entity: a view entity, projection or other DDL-defined entity.
-    Ddls,
 }
 
 #[derive(Debug, Subcommand)]

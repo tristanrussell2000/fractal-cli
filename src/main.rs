@@ -53,6 +53,7 @@ use commands::transport::{
 };
 use commands::undo::{object_undo, print_object_undo};
 use fractal::journal::entry::RowOperation;
+use fractal::sap::repository_kind::RepositoryKind;
 use fractal::sap::service_binding::PublishOperation;
 use output::{OutputFormat, default_output_format, run_and_print_with, run_and_print_with_async};
 use reported::Reported;
@@ -512,7 +513,10 @@ async fn run(cli: &Cli, output: OutputFormat) -> i32 {
             |(), _| {},
             output,
         ),
-        Command::Delete(args) if args.object_type.trim().eq_ignore_ascii_case("DEVC") => {
+        Command::Delete(args)
+            if RepositoryKind::parse(&args.object_type)
+                .is_ok_and(|kind| kind == RepositoryKind::Devc) =>
+        {
             run_and_print_with_async(
                 || commands::package_lifecycle::package_delete(cli.profile.as_deref(), args),
                 commands::package_lifecycle::print_package_delete,

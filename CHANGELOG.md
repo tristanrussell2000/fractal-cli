@@ -13,6 +13,13 @@
 
 ### Fixed
 
+- **Every command takes a type as `object search` prints it.** `PROG/P`, `TABL/DS` or `DEVC/K`
+  now work wherever `PROG`, `STRU` or `DEVC` do, in any case, for `--type`, `--kind` and
+  `--object TYPE:NAME`; each was refused, under four different codes. `object show --type` took
+  lower case only, and now also reads `TABL` and `VIEW`.
+- `object search` lists packages as `DEVC` instead of `OTHER`, and `--kind DEVC` finds them.
+- `journal list --type` and `undo --type` refuse a type that does not exist
+  (`invalid_repository_kind`) instead of reporting that nothing is recorded.
 - **`query` and `table data` can page past row 5,000.** The 5,000-row maximum covered `--offset`
   plus `--limit`, so later rows were unreachable and a `next_offset` of 5000 was refused. A page is
   now at most 5,000 rows and can end at row 100,000. The refusals say which limit was hit and how

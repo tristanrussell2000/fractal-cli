@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::sap::{
     class_include::ClassInclude, editable_source::EditableAdtObjectType,
     metadata_object::MetadataAdtObjectType, object_family::AdtObjectFamily,
+    repository_kind::RepositoryKind,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -579,15 +580,27 @@ impl EntryRecord {
         }
     }
 
-    /// The logical type name, as `journal list --type` matches it.
+    #[must_use]
+    pub const fn kind(&self) -> RepositoryKind {
+        match self {
+            Self::Activate { object, .. } => object.family().repository_kind(),
+            Self::Delete { object, .. } => object.family().repository_kind(),
+            Self::TableWrite { .. } => RepositoryKind::Tabl,
+            Self::MessageWrite { .. } => RepositoryKind::Msag,
+        }
+    }
+
     #[must_use]
     pub const fn object_type(&self) -> &'static str {
-        match self {
-            Self::Activate { object, .. } => object.family().as_str(),
-            Self::Delete { object, .. } => object.family().as_str(),
-            Self::TableWrite { .. } => "TABL",
-            Self::MessageWrite { .. } => "MSAG",
-        }
+        self.kind().as_str()
+    }
+
+    /// Whether `journal list` and `undo` mean this object by `--type` and
+    /// `--name`; one left out matches anything.
+    #[must_use]
+    pub fn is_for(&self, kind: Option<RepositoryKind>, name: Option<&str>) -> bool {
+        kind.is_none_or(|kind| self.kind() == kind)
+            && name.is_none_or(|name| self.object_name().eq_ignore_ascii_case(name))
     }
 
     /// Every blob this record references, for the mark-and-sweep.

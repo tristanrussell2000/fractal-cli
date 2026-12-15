@@ -27,6 +27,7 @@ use fractal::journal::retention::{PruneOutcome, RetentionPolicy, entry_stores, r
 use fractal::journal::store::EntryStore;
 use fractal::sap::class_include::ClassInclude;
 use fractal::sap::object_family::AdtObjectFamily;
+use fractal::sap::repository_kind::RepositoryKind;
 
 #[derive(Debug, Serialize)]
 pub struct JournalListOutput {
@@ -118,6 +119,11 @@ pub fn journal_list(
     explicit_profile: Option<&str>,
     args: &JournalListArgs,
 ) -> Result<JournalListOutput, Reported> {
+    let kind = args
+        .object_type
+        .as_deref()
+        .map(RepositoryKind::parse)
+        .transpose()?;
     let (profile_name, profile) = selected_profile(explicit_profile)?;
     let blobs = BlobStore::new(paths::blob_root()?);
 
@@ -132,7 +138,7 @@ pub fn journal_list(
                 .map(|(object_key, id)| UnreadableEntry { object_key, id }),
         );
     }
-    entries.retain(|entry| matches(entry, args));
+    entries.retain(|entry| entry.record.is_for(kind, args.name.as_deref()));
     // Newest first: a journal is read to find what just happened.
     entries.reverse();
 
@@ -274,18 +280,6 @@ fn stores(profile: &config::Profile, all_systems: bool) -> Result<Vec<EntryStore
     } else {
         Ok(vec![EntryStore::new(paths::entry_root(&profile.base_url)?)])
     }
-}
-
-fn matches(entry: &JournalEntry, args: &JournalListArgs) -> bool {
-    let type_matches = args
-        .object_type
-        .as_ref()
-        .is_none_or(|wanted| entry.record.object_type().eq_ignore_ascii_case(wanted));
-    let name_matches = args
-        .name
-        .as_ref()
-        .is_none_or(|wanted| entry.record.object_name().eq_ignore_ascii_case(wanted));
-    type_matches && name_matches
 }
 
 fn summarize(entry: &JournalEntry, blobs: &BlobStore) -> JournalEntrySummary {
@@ -641,16 +635,6 @@ mod tests {
     use crate::cli::{Cli, Command, JournalCommand};
     use fractal::journal::entry::{ActivationImages, EntryStatus, EntrySystem};
 
-    fn list_args(cli: Cli) -> JournalListArgs {
-        let Command::Journal {
-            command: JournalCommand::List(args),
-        } = cli.command
-        else {
-            panic!("expected journal list");
-        };
-        args
-    }
-
     fn clear_args(cli: Cli) -> JournalClearArgs {
         let Command::Journal {
             command: JournalCommand::Clear(args),
@@ -723,21 +707,13 @@ mod tests {
     }
 
     #[test]
-    fn filters_are_case_insensitive_and_independent() {
-        let all = list_args(Cli::try_parse_from(["fractal", "journal", "list"]).unwrap());
-        assert!(matches(&entry("ZSAMPLE", "PROG"), &all));
-
-        let by_type = list_args(
-            Cli::try_parse_from(["fractal", "journal", "list", "--type", "prog"]).unwrap(),
-        );
-        assert!(matches(&entry("ZSAMPLE", "PROG"), &by_type));
-        assert!(!matches(&entry("ZCL_X", "CLAS"), &by_type));
-
-        let by_name = list_args(
-            Cli::try_parse_from(["fractal", "journal", "list", "--name", "zsample"]).unwrap(),
-        );
-        assert!(matches(&entry("ZSAMPLE", "PROG"), &by_name));
-        assert!(!matches(&entry("ZOTHER", "PROG"), &by_name));
+    fn filters_are_independent_and_ignore_the_names_case() {
+        let program = entry("ZSAMPLE", "PROG").record;
+        assert!(program.is_for(None, None));
+        assert!(program.is_for(Some(RepositoryKind::Prog), None));
+        assert!(!program.is_for(Some(RepositoryKind::Clas), None));
+        assert!(program.is_for(None, Some("zsample")));
+        assert!(!program.is_for(Some(RepositoryKind::Prog), Some("ZOTHER")));
     }
 
     #[test]

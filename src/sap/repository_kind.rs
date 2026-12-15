@@ -25,6 +25,7 @@ impl ReportableError for RepositoryKindParseError {
     }
 }
 
+/// ADT's type and subtype, as search results and object documents carry it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdtObjectType {
     ClasOc,
@@ -52,6 +53,7 @@ pub enum AdtObjectType {
     EnhsXsb,
     EnhsXsd,
     EnhsXb,
+    DevcK,
     Unknown(String),
 }
 
@@ -84,6 +86,7 @@ impl AdtObjectType {
             "ENHS/XSB" => Self::EnhsXsb,
             "ENHS/XSD" => Self::EnhsXsd,
             "ENHS/XB" => Self::EnhsXb,
+            "DEVC/K" => Self::DevcK,
             _ => Self::Unknown(value.to_owned()),
         }
     }
@@ -116,6 +119,7 @@ impl AdtObjectType {
             Self::EnhsXsb => "ENHS/XSB",
             Self::EnhsXsd => "ENHS/XSD",
             Self::EnhsXb => "ENHS/XB",
+            Self::DevcK => "DEVC/K",
             Self::Unknown(value) => value,
         }
     }
@@ -147,11 +151,17 @@ impl AdtObjectType {
             Self::ProgP => RepositoryKind::Prog,
             Self::EnhoXhh | Self::EnhoXhb => RepositoryKind::Enho,
             Self::EnhsXs | Self::EnhsXsb | Self::EnhsXsd | Self::EnhsXb => RepositoryKind::Enhs,
+            Self::DevcK => RepositoryKind::Devc,
             Self::Unknown(_) => RepositoryKind::Other,
         }
     }
 }
 
+/// What Fractal calls a type. These are SAP's repository types, except `STRU`
+/// and `OTHER`, which are Fractal's: SAP files structures under `TABL`, and
+/// only ADT's subtype tells them from tables.
+///
+/// What one command can act on is a subset, converted from this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepositoryKind {
     Clas,
@@ -174,40 +184,25 @@ pub enum RepositoryKind {
     Prog,
     Enho,
     Enhs,
+    Devc,
     Other,
 }
 
 impl RepositoryKind {
-    /// Parses a logical repository kind such as `CLAS` or `PROG`.
+    /// Parses a kind as Fractal writes it (`PROG`) or as ADT types an object
+    /// (`PROG/P`), in any case. Every type a caller names is read here.
     ///
     /// # Errors
     ///
     /// Returns [`RepositoryKindParseError`] when the value is not a supported kind.
     pub fn parse(value: &str) -> Result<Self, RepositoryKindParseError> {
-        match value.to_ascii_uppercase().as_str() {
-            "CLAS" => Ok(Self::Clas),
-            "INTF" => Ok(Self::Intf),
-            "TABL" => Ok(Self::Tabl),
-            "STRU" => Ok(Self::Stru),
-            "TTYP" => Ok(Self::Ttyp),
-            "VIEW" => Ok(Self::View),
-            "DTEL" => Ok(Self::Dtel),
-            "DOMA" => Ok(Self::Doma),
-            "DDLS" => Ok(Self::Ddls),
-            "DCLS" => Ok(Self::Dcls),
-            "DDLX" => Ok(Self::Ddlx),
-            "BDEF" => Ok(Self::Bdef),
-            "SRVD" => Ok(Self::Srvd),
-            "SRVB" => Ok(Self::Srvb),
-            "MSAG" => Ok(Self::Msag),
-            "FUGR" => Ok(Self::Fugr),
-            "FUNC" => Ok(Self::Func),
-            "PROG" => Ok(Self::Prog),
-            "ENHO" => Ok(Self::Enho),
-            "ENHS" => Ok(Self::Enhs),
-            "OTHER" => Ok(Self::Other),
-            _ => Err(RepositoryKindParseError(value.to_owned())),
-        }
+        let name = value.trim().to_ascii_uppercase();
+        let kind = if name.contains('/') {
+            Some(AdtObjectType::parse(&name).kind()).filter(|kind| *kind != Self::Other)
+        } else {
+            Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+        };
+        kind.ok_or_else(|| RepositoryKindParseError(value.to_owned()))
     }
 
     #[must_use]
@@ -233,6 +228,7 @@ impl RepositoryKind {
             Self::Prog => "PROG",
             Self::Enho => "ENHO",
             Self::Enhs => "ENHS",
+            Self::Devc => "DEVC",
             Self::Other => "OTHER",
         }
     }
@@ -247,13 +243,14 @@ impl RepositoryKind {
             Self::Stru => "TABL/DS",
             Self::Fugr => "FUGR/F",
             Self::Func => "FUGR/FF",
+            Self::Devc => "DEVC/K",
             Self::Other => return None,
             kind => kind.as_str(),
         })
     }
 
     /// Every known kind, in the same order as [`Self::as_str`].
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Clas,
         Self::Intf,
         Self::Tabl,
@@ -274,6 +271,7 @@ impl RepositoryKind {
         Self::Prog,
         Self::Enho,
         Self::Enhs,
+        Self::Devc,
         Self::Other,
     ];
 
@@ -311,6 +309,7 @@ impl RepositoryKind {
             Self::Enhs => {
                 "Enhancement spot — a defined extension point (BAdI definition, source plug-in)"
             }
+            Self::Devc => "Package — a container of repository objects",
             Self::Other => {
                 "Any object type not covered by the kinds above — check the raw object_type field for the exact SAP ADT type code"
             }
@@ -330,6 +329,21 @@ mod tests {
             RepositoryKind::Other
         );
         assert!(RepositoryKind::parse("invalid").is_err());
+        // As ADT types it, so a search result's type can be passed back.
+        assert_eq!(
+            RepositoryKind::parse("PROG/P").unwrap(),
+            RepositoryKind::Prog
+        );
+        assert_eq!(
+            RepositoryKind::parse(" tabl/ds ").unwrap(),
+            RepositoryKind::Stru
+        );
+        assert_eq!(
+            RepositoryKind::parse("DEVC/K").unwrap(),
+            RepositoryKind::Devc
+        );
+        // An include is not a program, and no guess is made.
+        assert!(RepositoryKind::parse("PROG/I").is_err());
     }
 
     #[test]
@@ -427,11 +441,7 @@ mod tests {
                 assert_eq!(kind, RepositoryKind::Other);
                 continue;
             };
-            if let Some((_, _)) = object_type.split_once('/') {
-                assert_eq!(AdtObjectType::parse(object_type).kind(), kind);
-            } else {
-                assert_eq!(object_type, kind.as_str());
-            }
+            assert_eq!(RepositoryKind::parse(object_type).unwrap(), kind);
         }
         assert_eq!(RepositoryKind::Stru.search_object_type(), Some("TABL/DS"));
     }

@@ -32,6 +32,7 @@ use super::{
     editable_source::{EditableAdtObjectType, editable_source_identity},
     find_attribute_value, find_child_text, find_children, find_non_empty_attribute,
     object_source::{ByteRangeOptions, get_source, resolve_source_target},
+    repository_kind::RepositoryKind,
     worklist::list_inactive_objects,
 };
 use crate::reportable_error::{ReportableError, sap_http_status};
@@ -46,8 +47,7 @@ const MAXIMUM_VERDICTS: &str = "1000";
 /// One object to check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtcTarget {
-    /// `CLAS`, `DDLS`, `DEVC`, …
-    pub object_type: String,
+    pub object_type: RepositoryKind,
     pub name: String,
     uri: String,
 }
@@ -59,11 +59,12 @@ impl AtcTarget {
     ///
     /// Returns [`AtcError::UnsupportedType`] or [`AtcError::InvalidName`].
     pub fn parse(object_type: &str, name: &str) -> Result<Self, AtcError> {
-        let object_type = object_type.trim().to_ascii_uppercase();
+        let kind = RepositoryKind::parse(object_type)
+            .map_err(|_| AtcError::UnsupportedType(object_type.to_owned()))?;
         let name = name.trim().to_ascii_uppercase();
-        let collection = match object_type.as_str() {
-            "DEVC" => Some("/sap/bc/adt/packages"),
-            "FUGR" => Some("/sap/bc/adt/functions/groups"),
+        let collection = match kind {
+            RepositoryKind::Devc => Some("/sap/bc/adt/packages"),
+            RepositoryKind::Fugr => Some("/sap/bc/adt/functions/groups"),
             _ => None,
         };
         let uri = if let Some(collection) = collection {
@@ -81,14 +82,14 @@ impl AtcTarget {
                     .replace('$', "%24")
             )
         } else {
-            let editable = EditableAdtObjectType::parse(&object_type)
-                .map_err(|_| AtcError::UnsupportedType(object_type.clone()))?;
+            let editable = EditableAdtObjectType::try_from(kind)
+                .map_err(|_| AtcError::UnsupportedType(object_type.to_owned()))?;
             editable_source_identity(editable, &name)
                 .map_err(|_| AtcError::InvalidName(name.clone()))?
                 .object_uri
         };
         Ok(Self {
-            object_type,
+            object_type: kind,
             name,
             uri,
         })
@@ -96,11 +97,11 @@ impl AtcTarget {
 
     #[must_use]
     pub fn describe(&self) -> String {
-        format!("{} {}", self.object_type, self.name)
+        format!("{} {}", self.object_type.as_str(), self.name)
     }
 
     fn is_package(&self) -> bool {
-        self.object_type == "DEVC"
+        self.object_type == RepositoryKind::Devc
     }
 }
 
@@ -574,12 +575,14 @@ fn summarize(
 ) -> AtcSummary {
     for target in targets.iter().filter(|target| !target.is_package()) {
         let listed = objects.iter().any(|object| {
-            object.object_type.eq_ignore_ascii_case(&target.object_type)
+            object
+                .object_type
+                .eq_ignore_ascii_case(target.object_type.as_str())
                 && object.name.eq_ignore_ascii_case(&target.name)
         });
         if !listed {
             objects.push(AtcObject {
-                object_type: target.object_type.clone(),
+                object_type: target.object_type.as_str().to_owned(),
                 name: target.name.clone(),
                 findings: Vec::new(),
             });
@@ -646,7 +649,7 @@ mod tests {
             "/sap/bc/adt/oo/classes/zsample_atchk"
         );
         assert_eq!(
-            AtcTarget::parse("DEVC", "$tmp").unwrap().uri,
+            AtcTarget::parse("DEVC/K", "$tmp").unwrap().uri,
             "/sap/bc/adt/packages/%24tmp"
         );
         assert_eq!(

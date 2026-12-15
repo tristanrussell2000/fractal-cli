@@ -23,6 +23,7 @@ use fractal::reportable_error::ReportableError;
 use fractal::sap::client::SapClient;
 use fractal::sap::message_class::{Message, MessageUndoRequest, undo_messages};
 use fractal::sap::object_family::AdtObjectFamily;
+use fractal::sap::repository_kind::RepositoryKind;
 use fractal::sap::table_undo::{plan_table_undo, undo_table_write};
 use fractal::sap::undo::{
     StreamUndo, UndoOutcome, UndoPlan, plan_activation_undo, undo_activation,
@@ -342,17 +343,15 @@ fn select_entry(entries: &EntryStore, args: &UndoArgs) -> Result<JournalEntry, R
         return Err(NothingSelected.into());
     };
 
-    // Matched the way `journal list --type --name` matches, rather than by
-    // resolving a URI: the entry already holds the canonical name, and the two
-    // must agree about what "this object" means.
-    let mut matching = entries.list()?.into_iter().filter(|entry| {
-        entry.record.object_type().eq_ignore_ascii_case(object_type)
-            && entry.record.object_name().eq_ignore_ascii_case(name)
-    });
+    let kind = RepositoryKind::parse(object_type)?;
+    let mut matching = entries
+        .list()?
+        .into_iter()
+        .filter(|entry| entry.record.is_for(Some(kind), Some(name)));
     // The list is oldest first, so the last match is the most recent.
     matching.next_back().ok_or_else(|| {
         NoEntryForObject {
-            object_type: object_type.clone(),
+            object_type: kind.as_str(),
             name: name.clone(),
         }
         .into()
@@ -389,7 +388,7 @@ impl ReportableError for NothingSelected {
 
 #[derive(Debug)]
 struct NoEntryForObject {
-    object_type: String,
+    object_type: &'static str,
     name: String,
 }
 

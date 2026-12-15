@@ -45,6 +45,7 @@ use super::{
     adt_response::parse_adt_document,
     client::{SapClient, SapClientError},
     find_attribute_value, find_children,
+    repository_kind::RepositoryKind,
 };
 use crate::reportable_error::{ReportableError, sap_http_status};
 
@@ -66,14 +67,14 @@ pub enum UnitTargetType {
 }
 
 impl UnitTargetType {
-    /// Parses `CLAS`, `PROG`, `FUGR` or `DEVC`.
+    /// The types that hold tests: `CLAS`, `PROG`, `FUGR` and `DEVC`.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_uppercase().as_str() {
-            "CLAS" => Some(Self::Class),
-            "PROG" => Some(Self::Program),
-            "FUGR" => Some(Self::FunctionGroup),
-            "DEVC" => Some(Self::Package),
+        match RepositoryKind::parse(value).ok()? {
+            RepositoryKind::Clas => Some(Self::Class),
+            RepositoryKind::Prog => Some(Self::Program),
+            RepositoryKind::Fugr => Some(Self::FunctionGroup),
+            RepositoryKind::Devc => Some(Self::Package),
             _ => None,
         }
     }
@@ -81,11 +82,12 @@ impl UnitTargetType {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Class => "CLAS",
-            Self::Program => "PROG",
-            Self::FunctionGroup => "FUGR",
-            Self::Package => "DEVC",
+            Self::Class => RepositoryKind::Clas,
+            Self::Program => RepositoryKind::Prog,
+            Self::FunctionGroup => RepositoryKind::Fugr,
+            Self::Package => RepositoryKind::Devc,
         }
+        .as_str()
     }
 
     const fn collection(self) -> &'static str {
@@ -945,6 +947,19 @@ fn cap(summary: &mut UnitRunSummary) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_type_is_read_in_either_spelling() {
+        assert_eq!(
+            UnitTargetType::parse("prog/p"),
+            Some(UnitTargetType::Program)
+        );
+        assert_eq!(
+            UnitTargetType::parse("DEVC/K"),
+            Some(UnitTargetType::Package)
+        );
+        assert_eq!(UnitTargetType::parse("DTEL"), None);
+    }
 
     fn class_target(test_class: Option<&str>, methods: &[&str]) -> UnitTarget {
         UnitTarget {
