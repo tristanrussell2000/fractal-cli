@@ -19,7 +19,6 @@ use super::{
 };
 use crate::reportable_error::{ReportableError, sap_http_status};
 use crate::source_change::{LineEnding, SourceChangePlanError, plan_patch};
-use crate::suggested_command;
 
 use super::staged_work::{
     StagedEditPolicy, StagedWorkError, StagedWorkTarget, refuse_when_staged_by_another,
@@ -174,21 +173,13 @@ impl ReportableError for AdtSourcePatchError {
                 | SourceChangePlanError::SourceHashMismatch { .. } => format!(
                     "{} Run `{}` to read the current source.",
                     source.hint().unwrap_or_default(),
-                    suggested_command::edit_read(
-                        identity.object_type.as_str(),
-                        &identity.name,
-                        AdtVersion::Inactive.as_str()
-                    )
+                    identity.read_command(AdtVersion::Inactive)
                 ),
                 _ => source.hint()?,
             },
             Self::StoredSourceRead { identity, .. } => format!(
                 "The write and unlock succeeded, but its stored result could not be verified; re-read the inactive source before making another change. Run `{}`.",
-                suggested_command::edit_read(
-                    identity.object_type.as_str(),
-                    &identity.name,
-                    AdtVersion::Inactive.as_str()
-                )
+                identity.read_command(AdtVersion::Inactive)
             ),
         })
     }
@@ -208,11 +199,9 @@ impl ReportableError for AdtSourcePatchError {
                     | SourceChangePlanError::AnchorAmbiguous { .. }
                     | SourceChangePlanError::SourceHashMismatch { .. },
             }
-            | Self::StoredSourceRead { identity, .. } => Some(suggested_command::edit_read(
-                identity.object_type.as_str(),
-                &identity.name,
-                AdtVersion::Inactive.as_str(),
-            )),
+            | Self::StoredSourceRead { identity, .. } => {
+                Some(identity.read_command(AdtVersion::Inactive))
+            }
             Self::LockedSourceRead(error) | Self::PreviewSourceRead(error) => {
                 error.suggested_command()
             }

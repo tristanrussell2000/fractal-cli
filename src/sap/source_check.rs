@@ -1,8 +1,6 @@
 use reqwest::header::{HeaderMap, HeaderValue};
 use thiserror::Error;
 
-use crate::suggested_command;
-
 use super::{
     adt_message_severity::AdtMessageSeverity,
     adt_version::AdtVersion,
@@ -136,11 +134,7 @@ impl ReportableError for AdtSourceCheckError {
             }
             | Self::Parse {
                 identity, version, ..
-            } => Some(suggested_command::edit_read(
-                identity.object_type.as_str(),
-                &identity.name,
-                version.as_str(),
-            )),
+            } => Some(identity.read_command(*version)),
             Self::InvalidObject(_) => None,
         }
     }

@@ -30,17 +30,17 @@ pub fn dump_show_latest() -> String {
     "fractal dump show --latest".to_owned()
 }
 
-/// Reads one stored source version of an editable object.
+/// Reads one stored source version of an editable object, or of one of a
+/// class's includes.
 #[must_use]
-pub fn edit_read(object_type: &str, name: &str, version: &str) -> String {
-    edit("read", object_type, name, version)
-}
-
-/// Reads one stored version of one of a class's includes.
-#[must_use]
-pub fn edit_read_include(object_type: &str, name: &str, include: &str, version: &str) -> String {
-    format!(
-        "fractal edit read --type {object_type} --name {name} --include {include} --version {version}"
+pub fn edit_read(object_type: &str, name: &str, include: Option<&str>, version: &str) -> String {
+    include.map_or_else(
+        || edit("read", object_type, name, version),
+        |include| {
+            format!(
+                "fractal edit read --type {object_type} --name {name} --include {include} --version {version}"
+            )
+        },
     )
 }
 
@@ -121,8 +121,12 @@ mod tests {
     fn builds_the_documented_command_spellings() {
         assert_eq!(system_test(), "fractal system test");
         assert_eq!(
-            edit_read("CLAS", "ZCL_EXAMPLE", "inactive"),
+            edit_read("CLAS", "ZCL_EXAMPLE", None, "inactive"),
             "fractal edit read --type CLAS --name ZCL_EXAMPLE --version inactive"
+        );
+        assert_eq!(
+            edit_read("CLAS", "ZCL_EXAMPLE", Some("implementations"), "inactive"),
+            "fractal edit read --type CLAS --name ZCL_EXAMPLE --include implementations --version inactive"
         );
         assert_eq!(
             edit_check("DDLS", "ZVIEW", "active"),
@@ -154,7 +158,7 @@ mod tests {
     #[test]
     fn preserves_registered_namespace_names() {
         assert_eq!(
-            edit_read("CLAS", "/ACME/EXAMPLE", "active"),
+            edit_read("CLAS", "/ACME/EXAMPLE", None, "active"),
             "fractal edit read --type CLAS --name /ACME/EXAMPLE --version active"
         );
     }

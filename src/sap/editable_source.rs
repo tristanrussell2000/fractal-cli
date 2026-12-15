@@ -180,6 +180,12 @@ pub struct EditableAdtSourceIdentity {
 }
 
 impl EditableAdtSourceIdentity {
+    /// The `edit read` that shows this source at `version`.
+    #[must_use]
+    pub fn read_command(&self, version: AdtVersion) -> String {
+        read_command(self.object_type.as_str(), &self.name, self.include, version)
+    }
+
     /// The same class, addressing one of its includes. Locking, the worklist
     /// and activation still go through the class; only the source moves.
     #[must_use]
@@ -191,6 +197,25 @@ impl EditableAdtSourceIdentity {
             ..self.clone()
         }
     }
+}
+
+/// The `edit read` that shows a source at `version`. A class's main include is
+/// the default, so only another include is named.
+#[must_use]
+pub fn read_command(
+    object_type: &str,
+    name: &str,
+    include: Option<ClassInclude>,
+    version: AdtVersion,
+) -> String {
+    suggested_command::edit_read(
+        object_type,
+        name,
+        include
+            .filter(|include| *include != ClassInclude::Main)
+            .map(ClassInclude::as_str),
+        version.as_str(),
+    )
 }
 
 /// A syntactically valid source object type and name.

@@ -189,6 +189,7 @@ impl ReportableError for AdtObjectCreationError {
             Self::AlreadyExists { identity, .. } => Some(suggested_command::edit_read(
                 identity.object_type.as_str(),
                 &identity.name,
+                None,
                 "active",
             )),
             Self::Verification { identity, .. } | Self::DescriptionNotStored { identity, .. } => {

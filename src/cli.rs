@@ -1493,19 +1493,14 @@ mod tests {
     fn every_suggested_command_parses_as_a_cli_invocation() {
         let commands = [
             suggested_command::system_test(),
-            suggested_command::edit_read("CLAS", "ZCL_SAMPLE", "inactive"),
-            suggested_command::edit_read("CLAS", "/ACME/EXAMPLE", "active"),
+            suggested_command::edit_read("CLAS", "ZCL_SAMPLE", None, "inactive"),
+            suggested_command::edit_read("CLAS", "/ACME/EXAMPLE", None, "active"),
             suggested_command::edit_check("PROG", "ZSAMPLE", "inactive"),
             suggested_command::object_kinds(),
             suggested_command::object_search("INTF", "ZIF_SAMPLE"),
             suggested_command::object_xml("/sap/bc/adt/ddic/domains/zdomain"),
             suggested_command::table_metadata("ZDEMO_EVENT_LOG"),
-            suggested_command::edit_read_include(
-                "CLAS",
-                "ZCL_SAMPLE",
-                "implementations",
-                "inactive",
-            ),
+            suggested_command::edit_read("CLAS", "ZCL_SAMPLE", Some("implementations"), "inactive"),
             suggested_command::binding_show("ZSAMPLE_UI_O4"),
             suggested_command::package_items("ZSAMPLE_PKG"),
             suggested_command::dump_show_latest(),
@@ -1527,7 +1522,7 @@ mod tests {
         // Parsing is not enough: a renamed flag could still parse while
         // carrying the value into the wrong field.
         let cli = Cli::try_parse_from(
-            suggested_command::edit_read("CLAS", "ZCL_SAMPLE", "inactive").split(' '),
+            suggested_command::edit_read("CLAS", "ZCL_SAMPLE", None, "inactive").split(' '),
         )
         .unwrap();
         let Command::Edit {

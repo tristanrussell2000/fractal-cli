@@ -211,7 +211,7 @@ impl ReportableError for AdtSourceActivationError {
             Self::InactiveVersionProbe(error) => error.hint()?,
             Self::NoInactiveVersion { identity } => format!(
                 "Create or save an inactive change first. Run `{}` to inspect what is already live.",
-                suggested_command::edit_read(identity.object_type.as_str(), &identity.name, AdtVersion::Active.as_str())
+                identity.read_command(AdtVersion::Active)
             ),
             Self::InactiveSourceRead(error) => error.hint()?,
             Self::Precheck(error) => error.hint()?,
@@ -248,12 +248,12 @@ impl ReportableError for AdtSourceActivationError {
             Self::ActiveSourceRead { identity, .. } | Self::PostActivationProbe { identity, .. } => {
                 format!(
                     "Activation may have succeeded. Read both active source and the inactive-object state before retrying. Run `{}`.",
-                    suggested_command::edit_read(identity.object_type.as_str(), &identity.name, AdtVersion::Active.as_str())
+                    identity.read_command(AdtVersion::Active)
                 )
             }
             Self::VerificationMismatch { identity, .. } => format!(
                 "Do not retry blindly: SAP activated different source than the version Fractal prechecked. Review the object history, starting with `{}`.",
-                suggested_command::edit_read(identity.object_type.as_str(), &identity.name, AdtVersion::Active.as_str())
+                identity.read_command(AdtVersion::Active)
             ),
         })
     }
@@ -268,11 +268,9 @@ impl ReportableError for AdtSourceActivationError {
             Self::NoInactiveVersion { identity }
             | Self::ActiveSourceRead { identity, .. }
             | Self::PostActivationProbe { identity, .. }
-            | Self::VerificationMismatch { identity, .. } => Some(suggested_command::edit_read(
-                identity.object_type.as_str(),
-                &identity.name,
-                AdtVersion::Active.as_str(),
-            )),
+            | Self::VerificationMismatch { identity, .. } => {
+                Some(identity.read_command(AdtVersion::Active))
+            }
             Self::PrecheckRejected { identity, .. } | Self::ActivationRequest { identity, .. } => {
                 Some(suggested_command::edit_check(
                     identity.object_type.as_str(),

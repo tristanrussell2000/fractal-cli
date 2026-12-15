@@ -13,6 +13,10 @@
 
 ### Fixed
 
+- **An error on a class include suggests reading that include.** A missed anchor, a stale
+  `--expected-sha256` or an unverified write from `edit patch` or `edit set --include
+  implementations` suggested `edit read` without `--include`, so the caller read the main class
+  instead. Every `edit read` suggestion is now built in one place from the object and include.
 - **`object versions` and `object version` work on behaviour definitions, service definitions,
   metadata extensions and tables.** SAP links their history from the parent folder
   (`./<name>/source/main/versions`); Fractal appended that to the object's URI, doubling the name,

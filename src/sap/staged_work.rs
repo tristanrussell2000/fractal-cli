@@ -8,6 +8,7 @@
 
 use thiserror::Error;
 
+use super::editable_source::read_command;
 use super::{
     adt_response::{AdtResponseParseError, parse_adt_document},
     adt_version::AdtVersion,
@@ -17,7 +18,6 @@ use super::{
     metadata_document::declared_version,
 };
 use crate::reportable_error::{ReportableError, sap_http_status};
-use crate::suggested_command;
 
 const ACTIVE: &str = "active";
 
@@ -100,16 +100,11 @@ impl ReportableError for StagedWorkError {
                 name,
                 include,
                 ..
-            } => Some(include.map_or_else(
-                || suggested_command::edit_read(object_type, name, AdtVersion::Inactive.as_str()),
-                |include| {
-                    suggested_command::edit_read_include(
-                        object_type,
-                        name,
-                        include.as_str(),
-                        AdtVersion::Inactive.as_str(),
-                    )
-                },
+            } => Some(read_command(
+                object_type,
+                name,
+                *include,
+                AdtVersion::Inactive,
             )),
             Self::Sap(error) => error.suggested_command(),
             Self::Parse(_) => None,

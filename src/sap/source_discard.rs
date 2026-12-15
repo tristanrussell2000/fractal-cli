@@ -218,7 +218,7 @@ impl ReportableError for AdtInactiveSourceDiscardError {
             ),
             Self::RestoreVerificationMismatch { identity, .. } => format!(
                 "The inactive source was overwritten but not activated because SAP did not preserve the active bytes exactly. Inspect both versions before continuing, starting with `{}`.",
-                suggested_command::edit_read(identity.object_type.as_str(), &identity.name, AdtVersion::Inactive.as_str())
+                identity.read_command(AdtVersion::Inactive)
             ),
             Self::RestoredSourceActivation(error) => format!(
                 "The inactive source now contains the previous active source, but activation did not complete. {}",
@@ -229,7 +229,7 @@ impl ReportableError for AdtInactiveSourceDiscardError {
             }
             Self::ActiveSourceChanged { identity, .. } => format!(
                 "Do not retry blindly: a discard must preserve active source exactly, so inspect the object history, starting with `{}`.",
-                suggested_command::edit_read(identity.object_type.as_str(), &identity.name, AdtVersion::Active.as_str())
+                identity.read_command(AdtVersion::Active)
             ),
         })
     }
@@ -244,17 +244,11 @@ impl ReportableError for AdtInactiveSourceDiscardError {
             Self::PackageNotAllowed(error) => error.suggested_command(),
             Self::AbandonedLock(primary) => primary.suggested_command(),
             Self::RestoreVerificationMismatch { identity, .. } => {
-                Some(suggested_command::edit_read(
-                    identity.object_type.as_str(),
-                    &identity.name,
-                    AdtVersion::Inactive.as_str(),
-                ))
+                Some(identity.read_command(AdtVersion::Inactive))
             }
-            Self::ActiveSourceChanged { identity, .. } => Some(suggested_command::edit_read(
-                identity.object_type.as_str(),
-                &identity.name,
-                AdtVersion::Active.as_str(),
-            )),
+            Self::ActiveSourceChanged { identity, .. } => {
+                Some(identity.read_command(AdtVersion::Active))
+            }
             Self::RestoredStreamNotPublished { identity } => {
                 Some(suggested_command::object_xml(&identity.object_uri))
             }

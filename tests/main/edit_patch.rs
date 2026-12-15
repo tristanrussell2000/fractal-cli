@@ -775,6 +775,39 @@ async fn a_patch_to_local_types_reads_and_writes_the_include() {
     server.verify().await;
 }
 
+#[tokio::test]
+async fn a_missing_anchor_in_an_include_suggests_reading_that_include() {
+    let server = MockServer::start().await;
+    CLASS.mount_csrf_session(&server).await;
+    CLASS.mount_lock(&server, None).await;
+    CLASS
+        .mount_unlock(&server, ResponseTemplate::new(200))
+        .await;
+    Mock::given(method("GET"))
+        .and(path(LOCAL_TYPES_PATH))
+        .and(query_param("version", "inactive"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(ORIGINAL_SOURCE))
+        .mount(&server)
+        .await;
+
+    let profile = CLASS.profile(server.uri(), &["Z*"]);
+    let mut client = SapClient::new(&profile, "password".to_owned()).unwrap();
+    let mut request = class_patch(fractal::sap::class_include::ClassInclude::Implementations);
+    request.find = "not present".to_owned();
+    let error = patch_adt_source_atomically(&mut client, &profile.edit_policy(), &request)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.code(), "patch_anchor_not_found");
+    assert_eq!(
+        error.suggested_command().as_deref(),
+        Some(
+            "fractal edit read --type CLAS --name ZCL_SAMPLE --include implementations --version inactive"
+        )
+    );
+    server.verify().await;
+}
+
 /// A patch needs something to anchor in, so it never creates an include.
 #[tokio::test]
 async fn a_patch_to_missing_test_classes_says_the_include_is_missing() {
