@@ -49,7 +49,7 @@ async fn standalone_query_preserves_literals_while_breaking_clause_lines() {
         "SELECT EVENT_ID\nFROM ZDEMO_EVENT_LOG\nWHERE NOTE = 'FROM WHERE'\nORDER   BY EVENT_ID";
     Mock::given(method("POST"))
         .and(path("/sap/bc/adt/datapreview/freestyle"))
-        .and(query_param("rowNumber", "1"))
+        .and(query_param("rowNumber", "2"))
         .and(query_param("dataAging", "true"))
         .and(query_param("sap-client", "100"))
         .and(header("content-type", "text/plain; charset=utf-8"))

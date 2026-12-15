@@ -11,7 +11,7 @@ use crate::{
     output::{OutputFormat, print_json},
     reported::Reported,
 };
-use fractal::sap::table::{QueryOptions, TableDataResult, run_caller_query};
+use fractal::sap::table::{QueryOptions, QueryResult, run_caller_query};
 
 #[derive(Debug, Serialize)]
 pub struct QueryResultOutput {
@@ -19,7 +19,12 @@ pub struct QueryResultOutput {
     profile: String,
     query: String,
     executed_query: Option<String>,
+    /// The rows the statement returns, counted; null when more follow the
+    /// page than were fetched.
     total_rows: Option<u64>,
+    /// SAP's own figure, which counts what the statement matches rather than
+    /// what it returns: an aggregate's one row counts every matched row.
+    sap_matched_rows: Option<u64>,
     returned: usize,
     offset: usize,
     limit: usize,
@@ -86,14 +91,10 @@ fn map_query_result(
     query: String,
     offset: usize,
     limit: usize,
-    result: TableDataResult,
+    result: QueryResult,
 ) -> QueryResultOutput {
     let returned = result.rows.len();
-    let page_end = offset.saturating_add(returned);
-    let next_offset = result
-        .total_rows
-        .is_some_and(|total| u64::try_from(page_end).is_ok_and(|end| end < total))
-        .then_some(page_end);
+    let next_offset = result.more_rows.then_some(offset.saturating_add(returned));
 
     QueryResultOutput {
         ok: true,
@@ -101,6 +102,7 @@ fn map_query_result(
         query,
         executed_query: result.executed_query,
         total_rows: result.total_rows,
+        sap_matched_rows: result.sap_matched_rows,
         returned,
         offset,
         limit,
@@ -121,9 +123,15 @@ pub fn print_query(result: &QueryResultOutput, output: OutputFormat) {
 
 fn render_query_readable(result: &QueryResultOutput) -> String {
     let mut output = String::new();
-    let total = result
-        .total_rows
-        .map_or_else(|| "unknown".to_owned(), |total| total.to_string());
+    let total = result.total_rows.map_or_else(
+        || {
+            format!(
+                "more than {}",
+                result.offset.saturating_add(result.returned)
+            )
+        },
+        |total| total.to_string(),
+    );
     let query = result.executed_query.as_ref().unwrap_or(&result.query);
     let _ = writeln!(output, "query: {query}");
     let _ = writeln!(
@@ -191,10 +199,11 @@ mod tests {
             "SELECT EVENT_ID FROM ZDEMO_EVENT_LOG".to_owned(),
             0,
             1,
-            TableDataResult {
-                entity: None,
+            QueryResult {
                 executed_query: Some("SELECT EVENT_ID FROM ZDEMO_EVENT_LOG".to_owned()),
                 total_rows: Some(1),
+                more_rows: false,
+                sap_matched_rows: Some(1),
                 columns: vec![TableColumn {
                     name: "EVENT_ID".to_owned(),
                     sap_type: None,

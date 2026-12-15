@@ -13,6 +13,12 @@
 
 ### Fixed
 
+- **`query` reports only a total it has counted.** Its total was SAP's, which counts the rows a
+  statement matches rather than returns, so `COUNT(*)` printed `rows: 1 of 21` (or `1 of 0`) and
+  a `next_offset` that fetched nothing; `MAX`, `SELECT SINGLE` and `DISTINCT` did the same. `query`
+  now fetches one row past the page. When none is there, `total_rows` is the rows returned, counted.
+  When one is, `total_rows` is null, the readable line says `of more than N`, and `next_offset` is
+  set. SAP's figure is kept as `sap_matched_rows`.
 - **Activating a class reports each include's SHA-256, not only the main include's.** The
   top-level hashes were always the main include's, so after writing another include an agent
   passed the wrong one to `--expected-sha256` and the next write was refused. The readable output

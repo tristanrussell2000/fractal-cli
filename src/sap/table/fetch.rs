@@ -241,8 +241,28 @@ pub async fn get_table_data(
     Ok(result)
 }
 
+/// One page of a caller's statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryResult {
+    pub executed_query: Option<String>,
+    pub columns: Vec<TableColumn>,
+    pub rows: Vec<Vec<String>>,
+    /// The rows the statement returns, counted. `None` when there are more
+    /// than were fetched, since SAP's own figure is not that count.
+    pub total_rows: Option<u64>,
+    /// More rows follow this page.
+    pub more_rows: bool,
+    /// SAP's `totalRows`: what the statement matches before it is collapsed.
+    /// It is the row count for a plain select, the one row of an aggregate
+    /// counts every matched row, and `DISTINCT` counts the duplicates.
+    pub sap_matched_rows: Option<u64>,
+}
+
 /// Runs a complete caller-supplied `OpenSQL` SELECT through SAP's freestyle
 /// preview endpoint and applies local paging.
+///
+/// One row past the page is fetched, so whether more follow, and the total
+/// when none do, are counted rather than taken from SAP.
 ///
 /// # Errors
 ///
@@ -252,16 +272,31 @@ pub async fn run_query(
     sap: &mut SapClient,
     query: &str,
     options: &QueryOptions,
-) -> Result<TableDataResult, TableError> {
+) -> Result<QueryResult, TableError> {
     let query = validate_full_query(query)?;
-    let row_count = preview_row_count(options.offset, options.limit)?;
+    let page_end = preview_row_count(options.offset, options.limit)?;
     sap.establish_csrf_session().await?;
-    let xml = post_freestyle_preview(sap, &fit_sql_lines(query)?, row_count)
+    let xml = post_freestyle_preview(sap, &fit_sql_lines(query)?, page_end + 1)
         .await
         .map_err(|error| classify_query_error(error, &[], None))?;
-    let mut result = parse_table_data(&xml)?;
-    apply_local_page(&mut result, options.offset, options.limit);
-    Ok(result)
+    Ok(page_query_result(
+        parse_table_data(&xml)?,
+        options.offset,
+        options.limit,
+    ))
+}
+
+fn page_query_result(result: TableDataResult, offset: usize, limit: usize) -> QueryResult {
+    let fetched = result.rows.len();
+    let more_rows = fetched > offset.saturating_add(limit);
+    QueryResult {
+        executed_query: result.executed_query,
+        columns: result.columns,
+        rows: result.rows.into_iter().skip(offset).take(limit).collect(),
+        total_rows: (!more_rows).then_some(fetched as u64),
+        more_rows,
+        sap_matched_rows: result.total_rows,
+    }
 }
 
 /// [`run_query`] for a statement the caller wrote: a refusal SAP explains
@@ -274,7 +309,7 @@ pub async fn run_caller_query(
     sap: &mut SapClient,
     query: &str,
     options: &QueryOptions,
-) -> Result<TableDataResult, TableError> {
+) -> Result<QueryResult, TableError> {
     let mut error = match run_query(sap, query, options).await {
         Ok(result) => return Ok(result),
         Err(error) => error,
@@ -794,6 +829,40 @@ fn trim_token_space(out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fetched(rows: usize, sap_total: u64) -> TableDataResult {
+        TableDataResult {
+            entity: None,
+            executed_query: None,
+            total_rows: Some(sap_total),
+            columns: Vec::new(),
+            rows: (0..rows).map(|row| vec![row.to_string()]).collect(),
+        }
+    }
+
+    #[test]
+    fn a_result_that_fits_is_counted_not_taken_from_sap() {
+        // COUNT(*): one row, while SAP counts the 21 it matched.
+        let count = page_query_result(fetched(1, 21), 0, 100);
+        assert_eq!((count.total_rows, count.more_rows), (Some(1), false));
+        assert_eq!(count.sap_matched_rows, Some(21));
+        // A count of nothing is still one row.
+        assert_eq!(page_query_result(fetched(1, 0), 0, 100).total_rows, Some(1));
+        // A page filled exactly, with no row past it, is the whole result.
+        let exact = page_query_result(fetched(10, 3544), 0, 10);
+        assert_eq!((exact.total_rows, exact.more_rows), (Some(10), false));
+        let tail = page_query_result(fetched(23, 23), 20, 5);
+        assert_eq!((tail.rows.len(), tail.total_rows), (3, Some(23)));
+    }
+
+    #[test]
+    fn a_row_past_the_page_means_more_and_no_total() {
+        // DISTINCT: SAP's figure counts the duplicates.
+        let distinct = page_query_result(fetched(11, 3544), 0, 10);
+        assert_eq!(distinct.rows.len(), 10);
+        assert_eq!((distinct.total_rows, distinct.more_rows), (None, true));
+        assert_eq!(distinct.sap_matched_rows, Some(3544));
+    }
     use crate::reportable_error::ReportableError;
 
     #[test]

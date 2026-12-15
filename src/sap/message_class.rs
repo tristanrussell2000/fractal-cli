@@ -1207,10 +1207,7 @@ async fn read_documentation(
             name: class.to_owned(),
             source: Box::new(source),
         })?;
-        if result
-            .total_rows
-            .is_some_and(|total| total > result.rows.len() as u64)
-        {
+        if result.more_rows {
             return Err(MessageClassError::LongTextIncomplete {
                 name: class.to_owned(),
             });
