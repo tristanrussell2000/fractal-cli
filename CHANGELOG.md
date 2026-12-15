@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A write that failed on something underneath it passes on what that failure knows.** Writes,
+  discards, deletes, package and message commands now add `suggested_command`: `system test` when
+  SAP could not be reached or refused the login, and `transport show` when another request holds a
+  message class. More of their failures report SAP's HTTP `status`. Nothing suggested writes, and
+  codes and hints are unchanged.
+- A package that cannot be locked reads `could not lock the package: …`, without its name.
+
+### Fixed
+
+- When `edit set-xml` could not read its result back, it suggested
+  `fractal object xml <the object uri>`, placeholder included. It now names the object, and reads the
+  inactive version, which is the one the command wrote.
+
 ## 0.17.0
 
 ### Added

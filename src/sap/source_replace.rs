@@ -9,8 +9,8 @@ use thiserror::Error;
 use super::{
     adt_version::AdtVersion,
     class_include::ClassInclude,
-    client::{SapClient, SapClientError},
-    edit_session::{AdtEditSessionError, lock_left_hint},
+    client::SapClient,
+    edit_session::{AdtEditSessionError, lock_left},
     editable_source::{
         AdtEditTargetValidationError, AdtSourceReadError, AdtSourceSnapshot, EditableAdtObjectType,
         EditableAdtSourceIdentity, ValidatedAdtEditTarget, read_adt_source_by_identity,
@@ -21,7 +21,7 @@ use super::{
         save_inactive_source_atomically,
     },
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::source_change::{
     SourceChangePlanError, SourceReplacementPlan, plan_source_replacement,
     plan_source_replacement_allowing_blank, source_sha256,
@@ -111,113 +111,40 @@ pub enum AdtSourceReplacementError {
     AbandonedLock(Box<Self>),
 }
 
-impl AdtSourceReplacementError {
-    #[must_use]
-    pub fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for AdtSourceReplacementError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::PackageNotAllowed(error) => error.sap_error(),
-            Self::StagedByAnother(error) => error.sap_error(),
-            Self::AbandonedLock(primary) => primary.sap_error(),
-            Self::LockedSourceRead(error)
-            | Self::PreviewSourceRead(error)
-            | Self::StoredSourceRead { source: error, .. } => error.sap_error(),
-            Self::Session(error) => error.sap_error(),
-            Self::Validation(_) | Self::Replacement { .. } => None,
-        }
-    }
-}
-
-impl ReportableError for AdtSourceReplacementError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::AbandonedLock(primary) => primary.code(),
-            Self::Validation(error) => error.code(),
-            Self::PackageNotAllowed(error) => error.code(),
-            Self::StagedByAnother(error) => error.code(),
-            Self::Replacement { source, .. } => source.code(),
-            Self::Session(error) if error.is_transport_refusal() => error.code(),
-            Self::Session(
-                AdtEditSessionError::LockFailed { .. }
-                | AdtEditSessionError::LockHandleMissing { .. },
-            ) => "edit_source_replacement_lock_failed",
-            Self::Session(AdtEditSessionError::SourceWriteFailed { .. }) => {
-                "edit_source_replacement_write_failed"
-            }
-            Self::Session(
-                error @ (AdtEditSessionError::UnlockFailed(_)
-                | AdtEditSessionError::IncludeCreateFailed { .. }),
-            ) => error.code(),
+            Self::AbandonedLock(cause) => lock_left(cause.report()),
+            Self::Validation(error) => error.report(),
+            Self::PackageNotAllowed(error) => error.report(),
+            Self::StagedByAnother(error) => error.report(),
+            Self::Session(error) => error.report_as(
+                "edit_source_replacement_lock_failed",
+                "edit_source_replacement_write_failed",
+            ),
             // A missing include keeps its own code: it is the one read failure
             // with an ordinary cause, and a caller has to be able to tell.
             Self::LockedSourceRead(error @ AdtSourceReadError::IncludeNotFound { .. })
             | Self::PreviewSourceRead(error @ AdtSourceReadError::IncludeNotFound { .. }) => {
-                error.code()
+                error.report()
             }
-            Self::LockedSourceRead(_) => "edit_source_replacement_locked_read_failed",
-            Self::PreviewSourceRead(_) => "edit_source_replacement_preview_read_failed",
-            Self::StoredSourceRead { .. } => "edit_source_replacement_verification_failed",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        if let Self::AbandonedLock(primary) = self {
-            return primary.status();
-        }
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::StagedByAnother(error) => error.hint()?,
-            // The cause keeps its own advice; the stuck lock is appended,
-            // because clearing it has to happen before any retry.
-            Self::AbandonedLock(primary) => lock_left_hint(primary.hint()),
-            Self::LockedSourceRead(error) | Self::PreviewSourceRead(error) => error.hint()?,
-            Self::Validation(error) => error.hint()?,
-            Self::PackageNotAllowed(error) => error.hint()?,
+            Self::LockedSourceRead(error) => error
+                .report()
+                .with_code("edit_source_replacement_locked_read_failed"),
+            Self::PreviewSourceRead(error) => error
+                .report()
+                .with_code("edit_source_replacement_preview_read_failed"),
             // The pure planner cannot name the object; this layer validated it.
             Self::Replacement {
                 identity,
                 source:
                     source @ (SourceChangePlanError::SourceHashMismatch { .. }
                     | SourceChangePlanError::SourceReplacementNoChanges),
-            } => format!(
-                "{} Run `{}` to read the current source.",
-                source.hint().unwrap_or_default(),
-                identity.read_command(AdtVersion::Inactive)
-            ),
-            Self::Replacement { source, .. } => source.hint()?,
-            Self::Session(error) => error.hint()?,
-            Self::StoredSourceRead { identity, .. } => format!(
-                "The write and unlock succeeded, but its stored result could not be verified; re-read the inactive source before making another change. Run `{}`.",
-                identity.read_command(AdtVersion::Inactive)
-            ),
-        })
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    ///
-    /// Lock and write failures return `None`: their remedy is to retry the
-    /// write, which must never appear in a field a caller may execute.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::PackageNotAllowed(error) => error.suggested_command(),
-            Self::StagedByAnother(error) => error.suggested_command(),
-            Self::AbandonedLock(primary) => primary.suggested_command(),
-            Self::Replacement {
-                identity,
-                source:
-                    SourceChangePlanError::SourceHashMismatch { .. }
-                    | SourceChangePlanError::SourceReplacementNoChanges,
-            }
-            | Self::StoredSourceRead { identity, .. } => {
-                Some(identity.read_command(AdtVersion::Inactive))
-            }
-            Self::LockedSourceRead(error) | Self::PreviewSourceRead(error) => {
-                error.suggested_command()
-            }
-            Self::Session(error) => error.suggested_command(),
-            Self::Replacement { .. } | Self::Validation(_) => None,
+            } => identity.read_current_source(source.report()),
+            Self::Replacement { source, .. } => source.report(),
+            Self::StoredSourceRead { identity, source } => identity
+                .reread_after_write(source.report())
+                .with_code("edit_source_replacement_verification_failed"),
         }
     }
 }

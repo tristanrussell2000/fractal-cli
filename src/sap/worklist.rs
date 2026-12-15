@@ -13,7 +13,7 @@ use super::{
     client::{SapClient, SapClientError},
     find_attribute_value, find_child, find_non_empty_attribute,
 };
-use crate::reportable_error::ReportableError;
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 const INACTIVE_OBJECTS_PATH: &str = "/sap/bc/adt/activation/inactiveobjects";
 
@@ -33,14 +33,14 @@ impl AdtInactiveSourceProbeError {
             Self::Parse(_) => None,
         }
     }
+}
 
-    #[must_use]
-    pub fn hint(&self) -> Option<String> {
+impl Reports for AdtInactiveSourceProbeError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => error.hint(),
-            Self::Parse(_) => {
-                Some("The SAP inactive-object response did not contain valid ADT XML.".to_owned())
-            }
+            Self::Sap(error) => error.report(),
+            Self::Parse(_) => Report::new("inactive_object_response_invalid")
+                .with_hint("The SAP inactive-object response did not contain valid ADT XML."),
         }
     }
 }

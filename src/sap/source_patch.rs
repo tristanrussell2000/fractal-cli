@@ -9,15 +9,15 @@ use super::editable_source::{
 use super::{
     adt_version::AdtVersion,
     class_include::ClassInclude,
-    client::{SapClient, SapClientError},
-    edit_session::{AdtEditSessionError, lock_left_hint},
+    client::SapClient,
+    edit_session::{AdtEditSessionError, lock_left},
     editable_source::{AdtSourceSnapshot, validate_adt_include_edit_target},
     inactive_source_save::{
         InactiveSourceSaveError, PlannedInactiveSourceChange, TargetSource,
         save_inactive_source_atomically,
     },
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::source_change::{LineEnding, SourceChangePlanError, plan_patch};
 
 use super::staged_work::{
@@ -110,104 +110,40 @@ pub enum AdtSourcePatchError {
     AbandonedLock(Box<Self>),
 }
 
-impl AdtSourcePatchError {
-    #[must_use]
-    pub fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for AdtSourcePatchError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::PackageNotAllowed(error) => error.sap_error(),
-            Self::AbandonedLock(primary) => primary.sap_error(),
-            Self::LockedSourceRead(error)
-            | Self::PreviewSourceRead(error)
-            | Self::StoredSourceRead { source: error, .. } => error.sap_error(),
-            Self::Session(error) => error.sap_error(),
-            Self::StagedByAnother(error) => error.sap_error(),
-            Self::Validation(_) | Self::Patch { .. } => None,
-        }
-    }
-}
-
-impl ReportableError for AdtSourcePatchError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::AbandonedLock(primary) => primary.code(),
-            Self::Validation(error) => error.code(),
-            Self::PackageNotAllowed(error) => error.code(),
-            Self::Session(error) => error.code(),
-            Self::StagedByAnother(error) => error.code(),
-            Self::Patch { source, .. } => source.code(),
+            Self::AbandonedLock(cause) => lock_left(cause.report()),
+            Self::Validation(error) => error.report(),
+            Self::PackageNotAllowed(error) => error.report(),
+            Self::Session(error) => error.report(),
+            Self::StagedByAnother(error) => error.report(),
             // A missing include keeps its own code: it is the one read failure
             // with an ordinary cause, and a caller has to be able to tell.
             Self::LockedSourceRead(error @ AdtSourceReadError::IncludeNotFound { .. })
             | Self::PreviewSourceRead(error @ AdtSourceReadError::IncludeNotFound { .. }) => {
-                error.code()
+                error.report()
             }
-            Self::LockedSourceRead(_) => "edit_locked_source_read_failed",
-            Self::PreviewSourceRead(_) => "edit_preview_source_read_failed",
-            Self::StoredSourceRead { .. } => "edit_source_verification_failed",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        if let Self::AbandonedLock(primary) = self {
-            return primary.status();
-        }
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            // The cause keeps its own advice; the stuck lock is appended,
-            // because clearing it has to happen before any retry.
-            Self::AbandonedLock(primary) => lock_left_hint(primary.hint()),
-            Self::Validation(error) => error.hint()?,
-            Self::PackageNotAllowed(error) => error.hint()?,
-            Self::Session(error) => error.hint()?,
-            Self::StagedByAnother(error) => error.hint()?,
-            Self::LockedSourceRead(error) | Self::PreviewSourceRead(error) => error.hint()?,
+            Self::LockedSourceRead(error) => {
+                error.report().with_code("edit_locked_source_read_failed")
+            }
+            Self::PreviewSourceRead(error) => {
+                error.report().with_code("edit_preview_source_read_failed")
+            }
             // The pure planner cannot name the object, so the operation error —
             // the layer that validated the identity — adds the exact command
             // that produces a usable anchor or a current revision hash.
-            Self::Patch { identity, source } => match source {
-                SourceChangePlanError::AnchorNotFound
-                | SourceChangePlanError::AnchorAmbiguous { .. }
-                | SourceChangePlanError::SourceHashMismatch { .. } => format!(
-                    "{} Run `{}` to read the current source.",
-                    source.hint().unwrap_or_default(),
-                    identity.read_command(AdtVersion::Inactive)
-                ),
-                _ => source.hint()?,
-            },
-            Self::StoredSourceRead { identity, .. } => format!(
-                "The write and unlock succeeded, but its stored result could not be verified; re-read the inactive source before making another change. Run `{}`.",
-                identity.read_command(AdtVersion::Inactive)
-            ),
-        })
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    ///
-    /// Lock and write failures return `None`: their remedy is to retry the
-    /// write, which must never appear in a field a caller may execute.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::PackageNotAllowed(error) => error.suggested_command(),
-            Self::AbandonedLock(primary) => primary.suggested_command(),
             Self::Patch {
                 identity,
                 source:
-                    SourceChangePlanError::AnchorNotFound
+                    source @ (SourceChangePlanError::AnchorNotFound
                     | SourceChangePlanError::AnchorAmbiguous { .. }
-                    | SourceChangePlanError::SourceHashMismatch { .. },
-            }
-            | Self::StoredSourceRead { identity, .. } => {
-                Some(identity.read_command(AdtVersion::Inactive))
-            }
-            Self::LockedSourceRead(error) | Self::PreviewSourceRead(error) => {
-                error.suggested_command()
-            }
-            Self::Session(error) => error.suggested_command(),
-            Self::StagedByAnother(error) => error.suggested_command(),
-            Self::Patch { .. } | Self::Validation(_) => None,
+                    | SourceChangePlanError::SourceHashMismatch { .. }),
+            } => identity.read_current_source(source.report()),
+            Self::Patch { source, .. } => source.report(),
+            Self::StoredSourceRead { identity, source } => identity
+                .reread_after_write(source.report())
+                .with_code("edit_source_verification_failed"),
         }
     }
 }

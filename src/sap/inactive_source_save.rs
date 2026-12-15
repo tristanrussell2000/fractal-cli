@@ -5,7 +5,7 @@ use super::{
     class_include::ClassInclude,
     client::SapClient,
     edit_session::{
-        AdtEditSessionError, AdtObjectLock, LockedWorkError, create_class_include,
+        AdtEditSessionError, AdtObjectLock, LockedError, create_class_include,
         read_adt_source_in_stateful_session, with_object_lock, write_adt_source,
     },
     editable_source::{
@@ -47,13 +47,15 @@ pub(super) enum InactiveSourceSaveError<E> {
     AbandonedLock(Box<Self>),
 }
 
-impl<E> InactiveSourceSaveError<E> {
-    fn abandoned_if(self, still_locked: bool) -> Self {
-        if still_locked {
-            Self::AbandonedLock(Box::new(self))
-        } else {
-            self
-        }
+impl<E> From<AdtEditSessionError> for InactiveSourceSaveError<E> {
+    fn from(error: AdtEditSessionError) -> Self {
+        Self::Session(error)
+    }
+}
+
+impl<E> LockedError for InactiveSourceSaveError<E> {
+    fn abandoned_lock(cause: Box<Self>) -> Self {
+        Self::AbandonedLock(cause)
     }
 }
 
@@ -80,21 +82,15 @@ where
     F: FnOnce(&AdtSourceSnapshot) -> Result<PlannedInactiveSourceChange<M>, E>,
 {
     let identity = &target.identity;
-    let locked = with_object_lock(
+    let released = with_object_lock(
         sap,
         &identity.object_uri,
         target.transport.as_deref(),
         async |sap, lock| plan_and_write_while_locked(sap, identity, lock, source, planner).await,
     )
-    .await;
-    let ((original, change), still_locked) = match locked {
-        Ok(released) => (released.value, released.still_locked),
-        Err(LockedWorkError::Lock(error)) => return Err(InactiveSourceSaveError::Session(error)),
-        Err(LockedWorkError::Work {
-            error,
-            still_locked,
-        }) => return Err(error.abandoned_if(still_locked)),
-    };
+    .await?;
+    let (original, change) = released.value;
+    let still_locked = released.still_locked;
 
     let stored = read_adt_source_by_identity(sap, identity, AdtVersion::Inactive)
         .await

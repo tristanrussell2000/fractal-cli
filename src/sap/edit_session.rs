@@ -10,7 +10,7 @@ use super::{
     },
     transport_check::{TransportRefusal, explain_refusal, is_transport_refusal},
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 const STATEFUL_SESSION_HEADER: &str = "X-sap-adt-sessiontype";
 const LOCK_RESULT_MEDIA_TYPE: &str =
@@ -87,69 +87,95 @@ impl AdtEditSessionError {
     }
 }
 
-impl ReportableError for AdtEditSessionError {
-    fn code(&self) -> &'static str {
-        if self.is_transport_refusal() {
-            return TRANSPORT_REFUSED;
-        }
+impl Reports for AdtEditSessionError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::LockFailed { .. } => "edit_lock_failed",
-            Self::LockHandleMissing { .. } => "edit_lock_response_invalid",
-            Self::SourceWriteFailed { .. } => "edit_source_write_failed",
-            Self::UnlockFailed(_) => "edit_unlock_failed",
-            Self::IncludeCreateFailed { .. } => "edit_include_create_failed",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
             Self::LockFailed {
                 transport,
                 refusal,
                 source,
-            } => refusal
-                .as_ref()
-                .and_then(|refusal| refusal.hint())
-                .or_else(|| transport_failure_hint(transport.as_deref(), source))
-                .unwrap_or_else(|| {
-                    "Close any editor or process holding the object lock, then retry the source operation."
-                        .to_owned()
-                }),
-            Self::LockHandleMissing { .. } => {
-                "SAP accepted the lock request but returned an unexpected ADT lock payload."
-                    .to_owned()
+            } => {
+                // Without the client's own command: it checks the connection,
+                // and the advice here is about who holds the object.
+                let refused = source.report().without_command().with_hint(
+                    transport_failure_hint(transport.as_deref(), source).unwrap_or_else(|| {
+                        "Close any editor or process holding the object lock, then retry the source operation."
+                            .to_owned()
+                    }),
+                );
+                refused_over(
+                    source,
+                    refusal.as_deref(),
+                    refused.with_code("edit_lock_failed"),
+                )
             }
+            Self::LockHandleMissing { .. } => Report::new("edit_lock_response_invalid").with_hint(
+                "SAP accepted the lock request but returned an unexpected ADT lock payload.",
+            ),
             Self::SourceWriteFailed {
                 transport,
                 refusal,
                 source,
-            }
-            | Self::IncludeCreateFailed {
+            } => refused_over(
+                source,
+                refusal.as_deref(),
+                write_refused(source, transport.as_deref()).with_code("edit_source_write_failed"),
+            ),
+            Self::IncludeCreateFailed {
                 transport,
                 refusal,
                 source,
                 ..
-            } => refusal
-                .as_ref()
-                .and_then(|refusal| refusal.hint())
-                .or_else(|| transport_failure_hint(transport.as_deref(), source))
-                .or_else(|| source.hint())?,
-            Self::UnlockFailed(_) => lock_left_hint(None),
-        })
+            } => refused_over(
+                source,
+                refusal.as_deref(),
+                write_refused(source, transport.as_deref()).with_code("edit_include_create_failed"),
+            ),
+            Self::UnlockFailed(source) => lock_left(Report {
+                hint: None,
+                ..source.report().with_code("edit_unlock_failed")
+            }),
+        }
     }
+}
 
-    fn suggested_command(&self) -> Option<String> {
+fn write_refused(source: &SapClientError, transport: Option<&str>) -> Report {
+    let report = source.report();
+    match transport_failure_hint(transport, source) {
+        Some(hint) => report.with_hint(hint),
+        None => report,
+    }
+}
+
+/// A refused request, under the transport's code when that is why.
+fn refused_over(
+    source: &SapClientError,
+    refusal: Option<&TransportRefusal>,
+    refused: Report,
+) -> Report {
+    let refused = if is_transport_refusal(source) {
+        refused.with_code(TRANSPORT_REFUSED)
+    } else {
+        refused
+    };
+    TransportRefusal::explain(refusal, refused)
+}
+
+impl AdtEditSessionError {
+    /// The report, under the operation's own codes for its lock and its write.
+    pub(super) fn report_as(
+        &self,
+        lock_failed: &'static str,
+        write_failed: &'static str,
+    ) -> Report {
+        let report = self.report();
         match self {
-            Self::LockFailed { refusal, .. }
-            | Self::SourceWriteFailed { refusal, .. }
-            | Self::IncludeCreateFailed { refusal, .. } => refusal
-                .as_ref()
-                .and_then(|refusal| refusal.suggested_command()),
-            _ => None,
+            _ if self.is_transport_refusal() => report,
+            Self::LockFailed { .. } | Self::LockHandleMissing { .. } => {
+                report.with_code(lock_failed)
+            }
+            Self::SourceWriteFailed { .. } => report.with_code(write_failed),
+            Self::UnlockFailed(_) | Self::IncludeCreateFailed { .. } => report,
         }
     }
 }
@@ -172,11 +198,31 @@ impl AdtObjectLock {
     }
 }
 
-/// The advice an error adds when its lock outlived it, whichever operation.
+/// The report of an error whose lock outlived it: the cause's, with the lock
+/// added to its advice, because a retry would fail on the lock instead.
 #[must_use]
-pub fn lock_left_hint(cause: Option<String>) -> String {
+pub fn lock_left(cause: Report) -> Report {
     let lock = "Releasing its lock failed, and so did logging the SAP session off, so the object is still locked until SAP times the session out (30 minutes by default) or the lock is cleared in SM12; a retry before then fails on the lock rather than the original cause.";
-    cause.map_or_else(|| lock.to_owned(), |cause| format!("{cause} {lock}"))
+    let hint = cause
+        .hint
+        .as_ref()
+        .map_or_else(|| lock.to_owned(), |hint| format!("{hint} {lock}"));
+    cause.with_hint(hint)
+}
+
+/// An operation's error, as [`with_object_lock`] returns it: a lock that was
+/// not taken is one, and one whose lock outlived it says so.
+pub(super) trait LockedError: From<AdtEditSessionError> {
+    /// Wraps the failure that stopped the operation.
+    fn abandoned_lock(cause: Box<Self>) -> Self;
+
+    fn abandoned_if(self, still_locked: bool) -> Self {
+        if still_locked {
+            Self::abandoned_lock(Box::new(self))
+        } else {
+            self
+        }
+    }
 }
 
 /// What came back from work done under [`with_object_lock`].
@@ -184,14 +230,6 @@ pub(super) struct Released<T> {
     pub(super) value: T,
     /// SAP still holds the lock: neither the unlock nor a logoff released it.
     pub(super) still_locked: bool,
-}
-
-/// Why work under [`with_object_lock`] did not complete.
-pub(super) enum LockedWorkError<E> {
-    /// The lock was not taken, so the work never ran.
-    Lock(AdtEditSessionError),
-    /// The work failed. The lock was released unless `still_locked`.
-    Work { error: E, still_locked: bool },
 }
 
 /// Locks an object, runs `work` under the lock, and releases it whatever the
@@ -210,15 +248,13 @@ pub(super) enum LockedWorkError<E> {
 /// components locked in different tasks" when a colleague — or you, earlier —
 /// put another method in a task under a different request. The write still
 /// names the transport, so the change is still recorded against it.
-pub(super) async fn with_object_lock<T, E>(
+pub(super) async fn with_object_lock<T, E: LockedError>(
     sap: &mut SapClient,
     object_uri: &str,
     transport: Option<&str>,
     work: impl AsyncFnOnce(&mut SapClient, &AdtObjectLock) -> Result<T, E>,
-) -> Result<Released<T>, LockedWorkError<E>> {
-    let lock = lock_object(sap, object_uri, transport, None)
-        .await
-        .map_err(LockedWorkError::Lock)?;
+) -> Result<Released<T>, E> {
+    let lock = lock_object(sap, object_uri, transport, None).await?;
     let outcome = work(sap, &lock).await;
     let still_locked = release_or_log_off(sap, object_uri, &lock).await.is_err();
     match outcome {
@@ -226,10 +262,7 @@ pub(super) async fn with_object_lock<T, E>(
             value,
             still_locked,
         }),
-        Err(error) => Err(LockedWorkError::Work {
-            error,
-            still_locked,
-        }),
+        Err(error) => Err(error.abandoned_if(still_locked)),
     }
 }
 
@@ -535,6 +568,36 @@ fn parse_lock_handle(response: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unreachable() -> SapClientError {
+        SapClientError::Network {
+            url: "https://sap.example".to_owned(),
+            message: "timed out".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_write_that_never_reached_sap_suggests_checking_the_connection() {
+        let error = AdtEditSessionError::SourceWriteFailed {
+            transport: None,
+            refusal: None,
+            source: unreachable(),
+        };
+        assert_eq!(
+            error.suggested_command().as_deref(),
+            Some("fractal system test")
+        );
+    }
+
+    #[test]
+    fn a_lock_failure_suggests_nothing_its_advice_does_not_mention() {
+        let error = AdtEditSessionError::LockFailed {
+            transport: None,
+            refusal: None,
+            source: unreachable(),
+        };
+        assert_eq!(error.suggested_command(), None);
+    }
 
     #[test]
     fn parses_lock_handles_from_element_text_or_attributes() {

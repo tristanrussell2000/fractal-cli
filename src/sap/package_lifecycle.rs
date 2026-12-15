@@ -25,8 +25,8 @@ use super::{
     adt_version::AdtVersion,
     client::{SapClient, SapClientError, SapHttpErrorKind},
     edit_session::{
-        AdtEditSessionError, LockedWorkError, TRANSPORT_REFUSED, lock_left_hint,
-        stateful_session_headers, with_object_lock,
+        AdtEditSessionError, LockedError, TRANSPORT_REFUSED, lock_left, stateful_session_headers,
+        with_object_lock,
     },
     editable_source::canonicalize_transport_request,
     find_child, find_non_empty_attribute,
@@ -36,7 +36,7 @@ use super::{
 };
 use crate::config::EditPolicy;
 use crate::pattern::glob_matches;
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::suggested_command;
 
 const PACKAGES_PATH: &str = "/sap/bc/adt/packages";
@@ -150,12 +150,8 @@ pub enum PackageLifecycleError {
     },
     #[error("SAP accepted package {name} but it cannot be read back")]
     NotCreated { name: String },
-    #[error("could not lock package {name}: {source}")]
-    Lock {
-        name: String,
-        #[source]
-        source: AdtEditSessionError,
-    },
+    #[error("could not lock the package: {0}")]
+    Lock(#[from] AdtEditSessionError),
     #[error("SAP refused to delete package {name}: {source}")]
     DeleteRefused {
         name: String,
@@ -169,13 +165,9 @@ pub enum PackageLifecycleError {
     AbandonedLock(Box<Self>),
 }
 
-impl PackageLifecycleError {
-    fn abandoned_if(self, still_locked: bool) -> Self {
-        if still_locked {
-            Self::AbandonedLock(Box::new(self))
-        } else {
-            self
-        }
+impl LockedError for PackageLifecycleError {
+    fn abandoned_lock(cause: Box<Self>) -> Self {
+        Self::AbandonedLock(cause)
     }
 }
 
@@ -194,114 +186,80 @@ fn describe_contents(items: &[String], subpackages: &[String]) -> String {
     parts.join(" and ")
 }
 
-impl ReportableError for PackageLifecycleError {
-    fn code(&self) -> &'static str {
+impl Reports for PackageLifecycleError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::InvalidName(_) => "package_name_invalid",
-            Self::OutsideNamespace { .. } => "object_outside_customer_namespaces",
-            Self::LocalPackagesOff { .. } => "package_local_not_allowed",
-            Self::PackageNotAllowed(error) => error.code(),
-            Self::InvalidTransport(_) => "invalid_transport_request",
-            Self::TransportOnLocal { .. } => "package_transport_not_applicable",
-            Self::TransportRequired { .. } => "package_transport_required",
-            Self::AttributesRequired { .. } => "package_attributes_required",
-            Self::ParentNotFound { .. } => "package_parent_not_found",
-            Self::AlreadyExists { .. } => "package_already_exists",
-            Self::NotFound { .. } => "package_not_found",
-            Self::NotEmpty { .. } => "package_not_empty",
-            Self::PendingDeletions { .. } => "package_pending_deletions",
-            Self::Read { .. } => "package_read_failed",
-            Self::Contents { source, .. } => source.code(),
-            Self::CreateRefused { .. } => "package_create_failed",
-            Self::NotCreated { .. } => "package_create_not_verified",
-            Self::Lock { .. } => "package_lock_failed",
-            Self::DeleteRefused { source, .. } if is_transport_refusal(source) => TRANSPORT_REFUSED,
-            Self::DeleteRefused { .. } => "package_delete_failed",
-            Self::NotDeleted { .. } => "package_delete_not_verified",
-            Self::AbandonedLock(error) => error.code(),
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::PackageNotAllowed(error) => error.status(),
-            Self::PendingDeletions { source, .. }
-            | Self::Read { source, .. }
-            | Self::CreateRefused { source, .. }
-            | Self::DeleteRefused { source, .. } => sap_http_status(Some(source)),
-            Self::Contents { source, .. } => source.status(),
-            Self::Lock { source, .. } => source.status(),
-            Self::AbandonedLock(error) => error.status(),
-            _ => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::InvalidName(_) => format!(
+            Self::AbandonedLock(cause) => lock_left(cause.report()),
+            Self::InvalidName(_) => Report::new("package_name_invalid").with_hint(format!(
                 "Use letters, digits and underscores, up to {MAX_PACKAGE_NAME} characters, starting with a customer prefix such as Z or Y, or with $ for a local package."
-            ),
-            Self::OutsideNamespace { .. } => {
-                "Name the package inside a customer namespace, or with $ for a local package."
-                    .to_owned()
+            )),
+            Self::OutsideNamespace { .. } => Report::new("object_outside_customer_namespaces")
+                .with_hint("Name the package inside a customer namespace, or with $ for a local package."),
+            Self::LocalPackagesOff { .. } => Report::new("package_local_not_allowed")
+                .with_hint("Turn local packages back on with `fractal auth set <profile> --allow-temporary-package true`, or use a transportable name."),
+            Self::PackageNotAllowed(error) => error.report(),
+            Self::InvalidTransport(_) => Report::new("invalid_transport_request")
+                .with_hint("Use a request number such as A4HK900123."),
+            Self::TransportOnLocal { .. } => {
+                Report::new("package_transport_not_applicable").with_hint("Drop --transport.")
             }
-            Self::LocalPackagesOff { .. } => {
-                "Turn local packages back on with `fractal auth set <profile> --allow-temporary-package true`, or use a transportable name.".to_owned()
+            Self::TransportRequired { .. } => Report::new("package_transport_required")
+                .with_hint("Pass --transport with a modifiable request, or name the package with $ to keep it local.")
+                .with_command(suggested_command::transport_list()),
+            Self::AttributesRequired { .. } => Report::new("package_attributes_required")
+                .with_hint("Read a sibling package's with `fractal object xml /sap/bc/adt/packages/<name>`: they are `pak:softwareComponent` and `pak:transportLayer`."),
+            Self::ParentNotFound { .. } => {
+                Report::new("package_parent_not_found").with_hint("Check the parent's name.")
             }
-            Self::PackageNotAllowed(error) => return error.hint(),
-            Self::InvalidTransport(_) => {
-                "Use a request number such as A4HK900123.".to_owned()
+            Self::AlreadyExists { .. } => Report::new("package_already_exists")
+                .with_hint("Pick another name, or use the existing package."),
+            Self::NotFound { .. } => Report::new("package_not_found").with_hint("Check the name."),
+            Self::NotEmpty { name, .. } => Report::new("package_not_empty")
+                .with_hint("Only an empty package is deleted. Delete or move what is in it first.")
+                .with_command(suggested_command::package_items(name)),
+            Self::PendingDeletions { name, source } => source
+                .report()
+                .with_code("package_pending_deletions")
+                .with_hint("The package looks empty, but its objects were deleted under a transport request that has not been released, and SAP keeps them registered to the package until it is. Release that request, then delete the package.")
+                .with_command(suggested_command::package_items(name)),
+            Self::Read { source, .. } => source
+                .report()
+                .with_code("package_read_failed")
+                .with_hint(NOTHING_CHANGED_RETRY),
+            Self::Contents { source, .. } => source.report().with_hint(NOTHING_CHANGED_RETRY),
+            Self::CreateRefused { source, .. } => {
+                nothing_changed(source.report().with_code("package_create_failed"))
             }
-            Self::TransportOnLocal { .. } => "Drop --transport.".to_owned(),
-            Self::TransportRequired { .. } => {
-                "Pass --transport with a modifiable request, or name the package with $ to keep it local."
-                    .to_owned()
-            }
-            Self::AttributesRequired { .. } => {
-                "Read a sibling package's with `fractal object xml /sap/bc/adt/packages/<name>`: they are `pak:softwareComponent` and `pak:transportLayer`."
-                    .to_owned()
-            }
-            Self::ParentNotFound { .. } => "Check the parent's name.".to_owned(),
-            Self::AlreadyExists { .. } => "Pick another name, or use the existing package.".to_owned(),
-            Self::NotFound { .. } => "Check the name.".to_owned(),
-            Self::NotEmpty { .. } => {
-                "Only an empty package is deleted. Delete or move what is in it first.".to_owned()
-            }
-            Self::PendingDeletions { .. } => {
-                "The package looks empty, but its objects were deleted under a transport request that has not been released, and SAP keeps them registered to the package until it is. Release that request, then delete the package.".to_owned()
-            }
-            Self::Read { .. } | Self::Contents { .. } => {
-                "Nothing was changed. Check the connection and retry.".to_owned()
-            }
-            Self::CreateRefused { source, .. } | Self::DeleteRefused { source, .. } => {
-                return source.hint().or_else(|| Some("Nothing was changed.".to_owned()));
-            }
-            Self::NotCreated { .. } => {
-                "Check whether it exists before retrying.".to_owned()
-            }
-            Self::Lock { .. } => {
-                "Nothing was deleted. Someone may have the package open for editing.".to_owned()
-            }
-            Self::NotDeleted { .. } => {
-                "Check whether it still exists before retrying.".to_owned()
-            }
-            Self::AbandonedLock(error) => lock_left_hint(error.hint()),
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::PackageNotAllowed(error) => error.suggested_command(),
-            Self::TransportRequired { .. } => Some(suggested_command::transport_list()),
-            Self::NotEmpty { name, .. } | Self::PendingDeletions { name, .. } => {
-                Some(suggested_command::package_items(name))
-            }
-            Self::NotCreated { name } | Self::NotDeleted { name } => {
-                Some(suggested_command::object_xml(&package_uri(name)))
-            }
-            Self::AbandonedLock(error) => error.suggested_command(),
-            _ => None,
+            Self::DeleteRefused { source, .. } => nothing_changed(source.report().with_code(
+                if is_transport_refusal(source) {
+                    TRANSPORT_REFUSED
+                } else {
+                    "package_delete_failed"
+                },
+            )),
+            Self::NotCreated { name } => Report::new("package_create_not_verified")
+                .with_hint("Check whether it exists before retrying.")
+                .with_command(suggested_command::object_xml(&package_uri(name))),
+            // The lock's own command would name a transport, not who has it open.
+            Self::Lock(error) => error
+                .report()
+                .with_code("package_lock_failed")
+                .with_hint("Nothing was deleted. Someone may have the package open for editing.")
+                .without_command(),
+            Self::NotDeleted { name } => Report::new("package_delete_not_verified")
+                .with_hint("Check whether it still exists before retrying.")
+                .with_command(suggested_command::object_xml(&package_uri(name))),
         }
+    }
+}
+
+const NOTHING_CHANGED_RETRY: &str = "Nothing was changed. Check the connection and retry.";
+
+/// SAP's own advice about a refusal, or at least that it changed nothing.
+fn nothing_changed(refused: Report) -> Report {
+    match refused.hint {
+        Some(_) => refused,
+        None => refused.with_hint("Nothing was changed."),
     }
 }
 
@@ -462,7 +420,7 @@ pub async fn delete_package(
         });
     }
 
-    let locked = with_object_lock(sap, &uri, transport.as_deref(), async |sap, lock| {
+    let released = with_object_lock(sap, &uri, transport.as_deref(), async |sap, lock| {
         let mut query = vec![("lockHandle", lock.handle())];
         if let Some(transport) = lock.transport() {
             query.push(("corrNr", transport));
@@ -481,18 +439,9 @@ pub async fn delete_package(
             }),
         }
     })
-    .await;
+    .await?;
     // The lock outlives the package it was taken on, and holds the name.
-    let name_still_locked = match locked {
-        Ok(released) => released.still_locked,
-        Err(LockedWorkError::Lock(source)) => {
-            return Err(PackageLifecycleError::Lock { name, source });
-        }
-        Err(LockedWorkError::Work {
-            error,
-            still_locked,
-        }) => return Err(error.abandoned_if(still_locked)),
-    };
+    let name_still_locked = released.still_locked;
     let still_there = read_package(sap, &name)
         .await
         .map_err(|error| error.abandoned_if(name_still_locked))?

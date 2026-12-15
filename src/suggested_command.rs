@@ -86,6 +86,13 @@ pub fn object_xml(uri: &str) -> String {
     format!("fractal object xml {uri}")
 }
 
+/// Retrieves the document a staged write left behind, which the default read
+/// does not show.
+#[must_use]
+pub fn inactive_object_xml(uri: &str) -> String {
+    format!("fractal object xml {uri} --version inactive")
+}
+
 /// Shows a service binding and whether each of its services is published.
 #[must_use]
 pub fn binding_show(name: &str) -> String {

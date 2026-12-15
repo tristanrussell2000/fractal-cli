@@ -10,7 +10,7 @@ use super::{
     client::{SapClient, SapClientError},
     find_child, find_child_text, find_children,
 };
-use crate::suggested_command;
+use crate::{reportable_error::Report, suggested_command};
 
 const TRANSPORT_CHECKS_PATH: &str = "/sap/bc/adt/cts/transportchecks";
 const CHECK_DATA_MEDIA_TYPE: &str =
@@ -39,6 +39,21 @@ pub struct TransportRefusal {
     named: Option<String>,
     caller: String,
     check: TransportCheck,
+}
+
+impl TransportRefusal {
+    /// The report of a refused write, with the request that holds the object
+    /// in place of SAP's generic advice when the check found one.
+    pub(super) fn explain(refusal: Option<&Self>, refused: Report) -> Report {
+        let Some(refusal) = refusal else {
+            return refused;
+        };
+        Report {
+            hint: refusal.hint().or(refused.hint),
+            suggested_command: refusal.suggested_command().or(refused.suggested_command),
+            ..refused
+        }
+    }
 }
 
 /// Whether SAP refused a write because of the transport it named, or lacked.

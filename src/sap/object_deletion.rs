@@ -24,8 +24,8 @@ use super::{
     class_include::ClassInclude,
     client::{SapClient, SapClientError},
     edit_session::{
-        AdtEditSessionError, LockedWorkError, TRANSPORT_REFUSED, lock_left_hint,
-        stateful_session_headers, with_object_lock,
+        AdtEditSessionError, LockedError, TRANSPORT_REFUSED, lock_left, stateful_session_headers,
+        with_object_lock,
     },
     editable_source::{
         AdtEditTargetValidationError, AdtSourceReadError, EditableAdtObjectType,
@@ -43,7 +43,7 @@ use crate::journal::JournalError;
 use crate::journal::entry::{JournalEntry, RecordedObject, Stream};
 use crate::journal::recorder::{AfterImages, Journal, Resolution, resolve};
 use crate::{
-    reportable_error::{ReportableError, sap_http_status},
+    reportable_error::{Report, ReportableError, Reports},
     suggested_command,
 };
 
@@ -133,7 +133,7 @@ pub enum AdtObjectDeletionError {
     #[error("could not tell whether another user has unactivated work on it: {0}")]
     StagedRead(#[source] StagedWorkError),
     #[error("ADT edit session failed while deleting: {0}")]
-    Session(#[source] AdtEditSessionError),
+    Session(#[from] AdtEditSessionError),
     /// SAP refuses to delete a binding whose service is still published.
     #[error("{} cannot be deleted while its service is published", identity.name)]
     BindingPublished {
@@ -183,128 +183,88 @@ pub enum AdtObjectDeletionError {
     AbandonedLock(Box<Self>),
 }
 
-impl AdtObjectDeletionError {
-    fn abandoned_if(self, still_locked: bool) -> Self {
-        if still_locked {
-            Self::AbandonedLock(Box::new(self))
-        } else {
-            self
+impl LockedError for AdtObjectDeletionError {
+    fn abandoned_lock(cause: Box<Self>) -> Self {
+        Self::AbandonedLock(cause)
+    }
+}
+
+impl Reports for AdtObjectDeletionError {
+    fn to_report(&self) -> Report {
+        match self {
+            Self::AbandonedLock(cause) => lock_left(cause.report()),
+            Self::Validation(error) => error.report(),
+            Self::PackageNotAllowed(error) => error.report(),
+            Self::UsageCheck(error) => error.report().with_code("edit_delete_usage_check_failed"),
+            // Show the caller exactly what is holding the object.
+            Self::ObjectInUse {
+                identity, usages, ..
+            } => Report::new("edit_delete_object_in_use")
+                .with_hint(format!(
+                    "Deleting it would break {}. Remove those references first, or pass --force if they are already dead.",
+                    summarize(usages)
+                ))
+                .with_command(format!(
+                    "fractal object usages {} --direct-results",
+                    identity.object_uri
+                )),
+            Self::StagedByAnother { work, .. } => Report::new("edit_staged_by_another_user")
+                .with_hint(format!(
+                    "Nothing was deleted. The journal keeps only the active version, so {}'s unactivated work would be lost for good. Ask them to activate or discard it, or pass --delete-staged to delete it anyway.",
+                    work.author
+                )),
+            Self::StagedRead(error) => error.report(),
+            Self::Session(error) if error.is_transport_refusal() => error.report(),
+            Self::Session(error) => error.report().with_code("edit_delete_lock_failed"),
+            Self::BindingPublished { identity, source } => source
+                .report()
+                .with_code("edit_delete_binding_published")
+                .with_hint(format!(
+                    "The binding was not deleted. Unpublish it first with `fractal binding unpublish --name {}`, then delete it.",
+                    identity.name
+                ))
+                .with_command(suggested_command::binding_show(&identity.name)),
+            Self::DeleteRequest {
+                forced_past,
+                source,
+                refusal,
+                ..
+            } => {
+                let cause = source.report().with_code(if is_transport_refusal(source) {
+                    TRANSPORT_REFUSED
+                } else {
+                    "edit_delete_request_failed"
+                });
+                let cause = if forced_past.is_empty() {
+                    cause
+                } else {
+                    cause.with_hint(format!(
+                        "SAP refuses to delete an object that active objects still use, which --force cannot override; here that is {}. Remove the reference from each and activate it, then delete.",
+                        summarize(forced_past)
+                    ))
+                };
+                TransportRefusal::explain(refusal.as_deref(), cause)
+                    .led_by("The object was not deleted.")
+            }
+            Self::NotDeleted { identity } => Report::new("edit_delete_not_verified")
+                .with_hint("SAP reported success but the object is still readable. Do not retry blindly; inspect it in ADT, because a partial delete may have left it in an inconsistent state.")
+                .with_command(suggested_command::object_xml(&identity.object_uri)),
+            Self::Verification { identity, source } => source
+                .report()
+                .with_code("edit_delete_verification_failed")
+                .with_hint("The delete may have succeeded. Check whether the object still exists before retrying.")
+                .with_command(suggested_command::object_xml(&identity.object_uri)),
+            Self::Journal(error) => error.report(),
+            Self::ContentUnreadable { source, .. } => content_unreadable(source.report()),
+            Self::SourceUnreadable { source, .. } => content_unreadable(source.report()),
         }
     }
 }
 
-impl ReportableError for AdtObjectDeletionError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::AbandonedLock(primary) => primary.code(),
-            Self::Validation(error) => error.code(),
-            Self::PackageNotAllowed(error) => error.code(),
-            Self::UsageCheck(_) => "edit_delete_usage_check_failed",
-            Self::ObjectInUse { .. } => "edit_delete_object_in_use",
-            Self::StagedByAnother { .. } => "edit_staged_by_another_user",
-            Self::StagedRead(error) => error.code(),
-            Self::Session(error) if error.is_transport_refusal() => error.code(),
-            Self::Session(_) => "edit_delete_lock_failed",
-            Self::BindingPublished { .. } => "edit_delete_binding_published",
-            Self::DeleteRequest { source, .. } if is_transport_refusal(source) => TRANSPORT_REFUSED,
-            Self::DeleteRequest { .. } => "edit_delete_request_failed",
-            Self::NotDeleted { .. } => "edit_delete_not_verified",
-            Self::Verification { .. } => "edit_delete_verification_failed",
-            Self::Journal(error) => error.code(),
-            Self::ContentUnreadable { .. } | Self::SourceUnreadable { .. } => {
-                "edit_delete_content_unreadable"
-            }
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::AbandonedLock(primary) => primary.status(),
-            Self::UsageCheck(error) => error.status(),
-            Self::StagedRead(error) => error.status(),
-            Self::PackageNotAllowed(error) => error.status(),
-            Self::Session(error) => error.status(),
-            Self::DeleteRequest { source, .. }
-            | Self::BindingPublished { source, .. }
-            | Self::Verification { source, .. } => sap_http_status(Some(source)),
-            _ => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Validation(error) => return error.hint(),
-            Self::PackageNotAllowed(error) => return error.hint(),
-            Self::UsageCheck(error) => return error.hint(),
-            Self::ObjectInUse { usages, .. } => format!(
-                "Deleting it would break {}. Remove those references first, or pass --force if they are already dead.",
-                summarize(usages)
-            ),
-            Self::StagedByAnother { work, .. } => format!(
-                "Nothing was deleted. The journal keeps only the active version, so {}'s unactivated work would be lost for good. Ask them to activate or discard it, or pass --delete-staged to delete it anyway.",
-                work.author
-            ),
-            Self::StagedRead(error) => return error.hint(),
-            Self::Session(error) => return error.hint(),
-            Self::AbandonedLock(primary) => lock_left_hint(primary.hint()),
-            Self::BindingPublished { identity, .. } => format!(
-                "The binding was not deleted. Unpublish it first with `fractal binding unpublish --name {}`, then delete it.",
-                identity.name
-            ),
-            Self::DeleteRequest {
-                refusal: Some(refusal),
-                ..
-            } if refusal.hint().is_some() => format!(
-                "The object was not deleted. {}",
-                refusal.hint().unwrap_or_default()
-            ),
-            Self::DeleteRequest { forced_past, .. } if !forced_past.is_empty() => format!(
-                "The object was not deleted. SAP refuses to delete an object that active objects still use, which --force cannot override; here that is {}. Remove the reference from each and activate it, then delete.",
-                summarize(forced_past)
-            ),
-            Self::DeleteRequest { source, .. } => format!(
-                "The object was not deleted. {}",
-                source.hint().unwrap_or_default()
-            ),
-            Self::NotDeleted { .. } => {
-                "SAP reported success but the object is still readable. Do not retry blindly; inspect it in ADT, because a partial delete may have left it in an inconsistent state."
-                    .to_owned()
-            }
-            Self::Journal(error) => return error.hint(),
-            Self::ContentUnreadable { .. } | Self::SourceUnreadable { .. } => {
-                "Nothing was deleted. The journal keeps the only copy of what a delete destroys, so a delete whose content cannot be read is refused; pass --no-journal to delete without that safety net."
-                    .to_owned()
-            }
-            Self::Verification { .. } => {
-                "The delete may have succeeded. Check whether the object still exists before retrying."
-                    .to_owned()
-            }
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::AbandonedLock(primary) => primary.suggested_command(),
-            Self::PackageNotAllowed(error) => error.suggested_command(),
-            // Show the caller exactly what is holding the object.
-            Self::ObjectInUse { identity, .. } => Some(format!(
-                "fractal object usages {} --direct-results",
-                identity.object_uri
-            )),
-            Self::NotDeleted { identity, .. } | Self::Verification { identity, .. } => {
-                Some(suggested_command::object_xml(&identity.object_uri))
-            }
-            Self::BindingPublished { identity, .. } => {
-                Some(suggested_command::binding_show(&identity.name))
-            }
-            Self::Session(error) => error.suggested_command(),
-            Self::DeleteRequest {
-                refusal: Some(refusal),
-                ..
-            } => refusal.suggested_command(),
-            _ => None,
-        }
-    }
+fn content_unreadable(cause: Report) -> Report {
+    cause.with_code("edit_delete_content_unreadable").with_hint(
+        "Nothing was deleted. The journal keeps the only copy of what a delete destroys, so a delete whose content cannot be read is refused; pass --no-journal to delete without that safety net.",
+    )
 }
 
 /// SAP answers 412 with "Service endpoint of Service Binding … is published".
@@ -462,7 +422,7 @@ pub async fn delete_validated_adt_object(
         });
     }
 
-    let locked = with_object_lock(
+    let released = with_object_lock(
         sap,
         &identity.object_uri,
         transport.as_deref(),
@@ -513,16 +473,10 @@ pub async fn delete_validated_adt_object(
             })
         },
     )
-    .await;
+    .await?;
+    let entry = released.value;
     // The lock outlives the object it was taken on, and holds the name.
-    let (entry, name_still_locked) = match locked {
-        Ok(released) => (released.value, released.still_locked),
-        Err(LockedWorkError::Lock(error)) => return Err(AdtObjectDeletionError::Session(error)),
-        Err(LockedWorkError::Work {
-            error,
-            still_locked,
-        }) => return Err(error.abandoned_if(still_locked)),
-    };
+    let name_still_locked = released.still_locked;
     let gone = verify_object_is_gone(sap, &identity).await;
     // The object is gone either way the read-back landed, so the entry is
     // resolved before the result is reported.

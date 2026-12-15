@@ -10,7 +10,7 @@ use super::{
     client::{SapClient, SapClientError},
     repository_kind::{AdtObjectType, RepositoryKind},
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, sap_http_status};
 use crate::{pattern::glob_matches, source_change::source_sha256, suggested_command};
 
 const SOURCE_SUFFIX: &str = "/source/main";
@@ -184,6 +184,24 @@ impl EditableAdtSourceIdentity {
     #[must_use]
     pub fn read_command(&self, version: AdtVersion) -> String {
         read_command(self.object_type.as_str(), &self.name, self.include, version)
+    }
+
+    /// A planner's refusal, with the read that shows what it was planned against.
+    pub(super) fn read_current_source(&self, refused: Report) -> Report {
+        let read = self.read_command(AdtVersion::Inactive);
+        let hint = format!(
+            "{} Run `{read}` to read the current source.",
+            refused.hint.as_deref().unwrap_or_default()
+        );
+        refused.with_hint(hint).with_command(read)
+    }
+
+    /// A write that landed and then could not be read back.
+    pub(super) fn reread_after_write(&self, unread: Report) -> Report {
+        let read = self.read_command(AdtVersion::Inactive);
+        unread
+            .with_hint(format!("The write and unlock succeeded, but its stored result could not be verified; re-read the inactive source before making another change. Run `{read}`."))
+            .with_command(read)
     }
 
     /// The same class, addressing one of its includes. Locking, the worklist

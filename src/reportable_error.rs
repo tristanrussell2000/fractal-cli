@@ -46,6 +46,103 @@ pub trait ReportableError: std::error::Error {
     fn suggested_command(&self) -> Option<String> {
         None
     }
+
+    /// All of it at once, to report a failure as its cause does.
+    fn report(&self) -> Report {
+        Report {
+            code: self.code(),
+            status: self.status(),
+            hint: self.hint(),
+            suggested_command: self.suggested_command(),
+        }
+    }
+}
+
+/// What the boundary prints about an error besides its message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub code: &'static str,
+    pub status: Option<u16>,
+    pub hint: Option<String>,
+    pub suggested_command: Option<String>,
+}
+
+impl Report {
+    #[must_use]
+    pub const fn new(code: &'static str) -> Self {
+        Self {
+            code,
+            status: None,
+            hint: None,
+            suggested_command: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_code(mut self, code: &'static str) -> Self {
+        self.code = code;
+        self
+    }
+
+    #[must_use]
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    /// Puts what this step knows ahead of the cause's own advice.
+    #[must_use]
+    pub fn led_by(self, lead: &str) -> Self {
+        let hint = self
+            .hint
+            .as_ref()
+            .map_or_else(|| lead.to_owned(), |hint| format!("{lead} {hint}"));
+        self.with_hint(hint)
+    }
+
+    #[must_use]
+    pub fn with_command(mut self, command: String) -> Self {
+        self.suggested_command = Some(command);
+        self
+    }
+
+    /// For a cause whose command would mislead here: it names something the
+    /// caller never asked about, or contradicts this step's hint.
+    #[must_use]
+    pub fn without_command(mut self) -> Self {
+        self.suggested_command = None;
+        self
+    }
+}
+
+/// An error that answers its whole report in one place, one arm per variant.
+///
+/// A cause's suggested command comes along with its report. Keep it only where
+/// it diagnoses this failure too.
+pub trait Reports: std::error::Error {
+    fn to_report(&self) -> Report;
+}
+
+impl<T: Reports> ReportableError for T {
+    fn code(&self) -> &'static str {
+        self.to_report().code
+    }
+
+    fn status(&self) -> Option<u16> {
+        self.to_report().status
+    }
+
+    fn hint(&self) -> Option<String> {
+        self.to_report().hint
+    }
+
+    fn suggested_command(&self) -> Option<String> {
+        self.to_report().suggested_command
+    }
+
+    fn report(&self) -> Report {
+        self.to_report()
+    }
 }
 
 /// Extracts the HTTP status from an optional underlying transport failure.

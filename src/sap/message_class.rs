@@ -16,7 +16,7 @@ use super::{
     adt_object_identity::AdtObjectIdentity,
     client::{SapClient, SapClientError},
     edit_session::{
-        AdtEditSessionError, AdtObjectLock, LockedWorkError, TRANSPORT_REFUSED, lock_left_hint,
+        AdtEditSessionError, AdtObjectLock, LockedError, TRANSPORT_REFUSED, lock_left,
         stateful_session_headers, with_object_lock,
     },
     editable_source::{AdtEditTargetValidationError, canonicalize_transport_request},
@@ -31,7 +31,7 @@ use crate::journal::entry::{
     EntryRecord, EntryStatus, JournalEntry, MessageClassRef, MessageState, RecordedMessage,
 };
 use crate::journal::recorder::{AfterImages, Journal};
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 pub const MEDIA_TYPE: &str = "application/vnd.sap.adt.mc.messageclass+xml";
 /// `T100-TEXT` is `CHAR 73`.
@@ -185,77 +185,65 @@ pub enum MessageClassError {
     AbandonedLock(Box<Self>),
 }
 
-impl ReportableError for MessageClassError {
-    fn code(&self) -> &'static str {
+impl Reports for MessageClassError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Validation(error) => error.code(),
-            Self::NothingRequested => "message_nothing_requested",
-            Self::InvalidNumber { .. } => "message_number_invalid",
-            Self::DuplicateNumber { .. } => "message_number_duplicate",
-            Self::EmptyText { .. } => "message_text_empty",
-            Self::TextTooLong { .. } => "message_text_too_long",
-            Self::TextUnusable { .. } => "message_text_unusable",
-            Self::TrailingWhitespace { .. } => "message_text_trailing_whitespace",
-            Self::NewMessageNeedsText { .. } => "message_new_needs_text",
-            Self::Read { .. } => "message_class_read_failed",
-            Self::Parse { .. } => "message_class_unreadable",
-            Self::LanguageMismatch { .. } => "message_class_language_mismatch",
-            Self::TransportRequired { .. } => "message_class_transport_required",
-            Self::Package(error) => error.code(),
-            Self::LongTextAtRisk { .. } => "message_long_text_at_risk",
-            Self::LongTextRead { .. } | Self::LongTextIncomplete { .. } => {
-                "message_long_text_read_failed"
+            Self::AbandonedLock(cause) => lock_left(cause.report()),
+            Self::Validation(error) => error.report(),
+            Self::Package(error) => error.report(),
+            Self::Lock(error) => error.report(),
+            Self::Journal(error) => error.report(),
+            Self::NothingRequested => {
+                Report::new("message_nothing_requested").with_hint("Name at least one message.")
             }
-            Self::Lock(error) => error.code(),
-            Self::Write { source, .. } if is_transport_refusal(source) => TRANSPORT_REFUSED,
-            Self::Write { .. } => "message_class_write_failed",
-            Self::Changed { .. } => "message_class_changed",
-            Self::NotApplied { .. } => "message_class_write_not_applied",
-            Self::Journal(error) => error.code(),
-            Self::AbandonedLock(error) => error.code(),
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::Read { source, .. } | Self::Write { source, .. } => sap_http_status(Some(source)),
-            Self::Lock(error) => error.status(),
-            Self::LongTextRead { source, .. } => source.status(),
-            Self::Journal(error) => error.status(),
-            Self::AbandonedLock(error) => error.status(),
-            _ => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Validation(error) => return error.hint(),
-            Self::Package(error) => return error.hint(),
-            Self::Lock(error) => return error.hint(),
-            Self::LongTextRead { source, .. } => return source.hint(),
-            Self::Journal(error) => return error.hint(),
-            Self::NothingRequested => "Name at least one message.".to_owned(),
-            Self::InvalidNumber { .. } => "Numbers run from 000 to 999.".to_owned(),
-            Self::DuplicateNumber { .. } => "Give each message once.".to_owned(),
-            Self::EmptyText { .. } => "A message needs a text.".to_owned(),
-            Self::TextTooLong { .. } => {
-                format!("Shorten it to {TEXT_MAX} characters or fewer, placeholders such as &1 included.")
+            Self::InvalidNumber { .. } => {
+                Report::new("message_number_invalid").with_hint("Numbers run from 000 to 999.")
             }
-            Self::TextUnusable { .. } => "A message is a single line.".to_owned(),
-            Self::TrailingWhitespace { .. } => "Trim the end of the text.".to_owned(),
-            Self::NewMessageNeedsText { .. } => {
-                "Pass --message NNN=TEXT for it; `fractal message list` shows which numbers exist."
-                    .to_owned()
+            Self::DuplicateNumber { .. } => {
+                Report::new("message_number_duplicate").with_hint("Give each message once.")
             }
-            Self::Read { .. } => "Check the class name: `fractal object search` finds it.".to_owned(),
-            Self::Parse { .. } => "Read it with `fractal object xml` to see what SAP sent.".to_owned(),
-            Self::LanguageMismatch { master_language, .. } => format!(
-                "Fractal writes texts only in a class's original language. Use a profile that logs on in {master_language}."
+            Self::EmptyText { .. } => {
+                Report::new("message_text_empty").with_hint("A message needs a text.")
+            }
+            Self::TextTooLong { .. } => Report::new("message_text_too_long").with_hint(format!(
+                "Shorten it to {TEXT_MAX} characters or fewer, placeholders such as &1 included."
+            )),
+            Self::TextUnusable { .. } => {
+                Report::new("message_text_unusable").with_hint("A message is a single line.")
+            }
+            Self::TrailingWhitespace { .. } => Report::new("message_text_trailing_whitespace")
+                .with_hint("Trim the end of the text."),
+            Self::NewMessageNeedsText { .. } => Report::new("message_new_needs_text").with_hint(
+                "Pass --message NNN=TEXT for it; `fractal message list` shows which numbers exist.",
             ),
-            Self::TransportRequired { .. } => "Pass --transport. Without one SAP writes the messages and records them in no request.".to_owned(),
-            Self::LongTextAtRisk { .. } => "Nothing was written. Edit this message in SE91, where its long text can be kept or rewritten.".to_owned(),
-            Self::LongTextIncomplete { .. } => "Nothing was written. Retry; if it persists, name fewer messages.".to_owned(),
-            Self::Write { refusal, added, .. } => {
+            Self::Read { source, .. } => source
+                .report()
+                .with_code("message_class_read_failed")
+                .with_hint("Check the class name: `fractal object search` finds it."),
+            Self::Parse { .. } => Report::new("message_class_unreadable")
+                .with_hint("Read it with `fractal object xml` to see what SAP sent."),
+            Self::LanguageMismatch {
+                master_language, ..
+            } => Report::new("message_class_language_mismatch").with_hint(format!(
+                "Fractal writes texts only in a class's original language. Use a profile that logs on in {master_language}."
+            )),
+            Self::TransportRequired { .. } => Report::new("message_class_transport_required")
+                .with_hint("Pass --transport. Without one SAP writes the messages and records them in no request."),
+            Self::LongTextAtRisk { .. } => Report::new("message_long_text_at_risk")
+                .with_hint("Nothing was written. Edit this message in SE91, where its long text can be kept or rewritten."),
+            // The query and its table are Fractal's, not the caller's.
+            Self::LongTextRead { source, .. } => source
+                .report()
+                .with_code("message_long_text_read_failed")
+                .without_command(),
+            Self::LongTextIncomplete { .. } => Report::new("message_long_text_read_failed")
+                .with_hint("Nothing was written. Retry; if it persists, name fewer messages."),
+            Self::Write {
+                source,
+                refusal,
+                added,
+                ..
+            } => {
                 let landed = if added.is_empty() {
                     "Nothing was written.".to_owned()
                 } else {
@@ -264,25 +252,26 @@ impl ReportableError for MessageClassError {
                         added.join(", ")
                     )
                 };
-                match refusal.as_ref().and_then(|refusal| refusal.hint()) {
-                    Some(hint) => format!("{landed} {hint}"),
-                    None => landed,
-                }
+                let cause = source.report().with_code(if is_transport_refusal(source) {
+                    TRANSPORT_REFUSED
+                } else {
+                    "message_class_write_failed"
+                });
+                TransportRefusal::explain(refusal.as_deref(), Report { hint: None, ..cause })
+                    .led_by(&landed)
             }
-            Self::Changed { .. } => "Someone changed these messages at the same moment. Read the class and retry.".to_owned(),
-            Self::NotApplied { .. } => "SAP answered success. Read the class with `fractal message list` and compare; a message held in another user's request is one known cause.".to_owned(),
-            Self::AbandonedLock(error) => lock_left_hint(error.hint()),
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::Write { refusal, .. } => refusal
-                .as_ref()
-                .and_then(|refusal| refusal.suggested_command()),
-            Self::AbandonedLock(error) => error.suggested_command(),
-            _ => None,
+            Self::Changed { .. } => Report::new("message_class_changed").with_hint(
+                "Someone changed these messages at the same moment. Read the class and retry.",
+            ),
+            Self::NotApplied { .. } => Report::new("message_class_write_not_applied")
+                .with_hint("SAP answered success. Read the class with `fractal message list` and compare; a message held in another user's request is one known cause."),
         }
+    }
+}
+
+impl LockedError for MessageClassError {
+    fn abandoned_lock(cause: Box<Self>) -> Self {
+        Self::AbandonedLock(cause)
     }
 }
 
@@ -387,28 +376,17 @@ pub async fn set_messages(
         return Ok(result(&before, transport, plan));
     }
 
-    match with_object_lock(
+    let released = with_object_lock(
         sap,
         &identity.object_uri,
         transport.as_deref(),
         async |sap, lock| write_under_lock(sap, &identity, lock, changes, &plan, journal).await,
     )
-    .await
-    {
-        Ok(released) => Ok(MessageSetResult {
-            still_locked: released.still_locked,
-            ..result(&before, transport, plan)
-        }),
-        Err(LockedWorkError::Lock(error)) => Err(error.into()),
-        Err(LockedWorkError::Work {
-            error,
-            still_locked: false,
-        }) => Err(error),
-        Err(LockedWorkError::Work {
-            error,
-            still_locked: true,
-        }) => Err(MessageClassError::AbandonedLock(Box::new(error))),
-    }
+    .await?;
+    Ok(MessageSetResult {
+        still_locked: released.still_locked,
+        ..result(&before, transport, plan)
+    })
 }
 
 async fn write_under_lock(
@@ -844,25 +822,14 @@ pub async fn undo_messages(
         return Ok(result);
     }
     if !plan.is_empty() {
-        let locked = with_object_lock(
+        let released = with_object_lock(
             sap,
             &identity.object_uri,
             transport.as_deref(),
             async |sap, lock| reverse_under_lock(sap, &identity, lock, messages, &plan).await,
         )
-        .await;
-        result.still_locked = match locked {
-            Ok(released) => released.still_locked,
-            Err(LockedWorkError::Lock(error)) => return Err(MessageClassError::from(error).into()),
-            Err(LockedWorkError::Work {
-                error,
-                still_locked: false,
-            }) => return Err(error.into()),
-            Err(LockedWorkError::Work {
-                error,
-                still_locked: true,
-            }) => return Err(MessageClassError::AbandonedLock(Box::new(error)).into()),
-        };
+        .await?;
+        result.still_locked = released.still_locked;
     }
     let mut undone = entry.clone();
     undone.undone();

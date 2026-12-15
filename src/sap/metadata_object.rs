@@ -28,7 +28,7 @@ use super::{
     adt_version::AdtVersion,
     client::{SapClient, SapClientError},
     edit_session::{
-        AdtEditSessionError, AdtObjectLock, LockedWorkError, TRANSPORT_REFUSED, lock_left_hint,
+        AdtEditSessionError, AdtObjectLock, LockedError, TRANSPORT_REFUSED, lock_left,
         stateful_session_headers, with_object_lock,
     },
     editable_source::{
@@ -48,7 +48,7 @@ use super::{
     transport_check::{TransportRefusal, explain_refusal, is_transport_refusal},
 };
 use crate::{
-    reportable_error::{ReportableError, sap_http_status},
+    reportable_error::{Report, ReportableError, Reports},
     suggested_command,
 };
 
@@ -233,7 +233,7 @@ pub enum MetadataObjectWriteError {
     #[error("the replacement document is empty")]
     BlankDocument,
     #[error("ADT edit session failed while writing: {0}")]
-    Session(#[source] AdtEditSessionError),
+    Session(#[from] AdtEditSessionError),
     #[error("the ADT write request failed: {source}")]
     Write {
         #[source]
@@ -254,6 +254,7 @@ pub enum MetadataObjectWriteError {
     #[error("could not read {name} back: {source}")]
     Read {
         name: String,
+        object_uri: String,
         #[source]
         source: SapClientError,
     },
@@ -271,90 +272,50 @@ pub enum MetadataObjectWriteError {
     AbandonedLock(Box<Self>),
 }
 
-impl ReportableError for MetadataObjectWriteError {
-    fn code(&self) -> &'static str {
+impl Reports for MetadataObjectWriteError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::AbandonedLock(primary) => primary.code(),
-            Self::Validation(error) => error.code(),
-            Self::PackageNotAllowed(error) => error.code(),
-            Self::StagedByAnother(error) => error.code(),
-            Self::Stale(error) => error.code(),
-            Self::BlankDocument => "blank_xml_document",
-            Self::Session(error) if error.is_transport_refusal() => error.code(),
-            Self::Session(_) => "edit_xml_lock_failed",
-            Self::Write { source, .. } if is_transport_refusal(source) => TRANSPORT_REFUSED,
-            Self::Write { .. } => "edit_xml_write_failed",
-            Self::DescriptionMissing(_) => "edit_xml_description_missing",
-            Self::MessageClassUnreadable(_) => "edit_xml_message_class_unreadable",
-            Self::Read { .. } => "edit_xml_verification_failed",
-            Self::LockedRead { .. } => "edit_xml_locked_read_failed",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::AbandonedLock(primary) => primary.status(),
-            Self::Session(error) => error.status(),
-            Self::Write { source: error, .. }
-            | Self::DescriptionMissing(error)
-            | Self::MessageClassUnreadable(error) => sap_http_status(Some(error)),
-            Self::Read { source, .. } | Self::LockedRead { source, .. } => {
-                sap_http_status(Some(source))
-            }
-            _ => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::PackageNotAllowed(error) => return error.hint(),
-            Self::StagedByAnother(error) => return error.hint(),
-            Self::Stale(error) => return error.hint(),
-            Self::AbandonedLock(primary) => lock_left_hint(primary.hint()),
-            Self::Validation(error) => return error.hint(),
-            Self::BlankDocument => {
-                "Pass the object's complete XML document; this replaces it rather than patching it."
-                    .to_owned()
-            }
-            Self::Session(error) => return error.hint(),
-            Self::Write { source, refusal } => format!(
-                "The object was not changed. {}",
-                refusal
-                    .as_ref()
-                    .and_then(|refusal| refusal.hint())
-                    .or_else(|| source.hint())
-                    .unwrap_or_default()
+            Self::AbandonedLock(cause) => lock_left(cause.report()),
+            Self::Validation(error) => error.report(),
+            Self::PackageNotAllowed(error) => error.report(),
+            Self::StagedByAnother(error) => error.report(),
+            Self::Stale(error) => error.report(),
+            Self::BlankDocument => Report::new("blank_xml_document").with_hint(
+                "Pass the object's complete XML document; this replaces it rather than patching it.",
             ),
-            Self::DescriptionMissing(_) => {
-                "Add adtcore:description=\"...\" to the root element and write again; SAP refuses to save this object without one."
-                    .to_owned()
+            Self::Session(error) if error.is_transport_refusal() => error.report(),
+            Self::Session(error) => error.report().with_code("edit_xml_lock_failed"),
+            Self::Write { source, refusal } => {
+                let cause = source.report().with_code(if is_transport_refusal(source) {
+                    TRANSPORT_REFUSED
+                } else {
+                    "edit_xml_write_failed"
+                });
+                TransportRefusal::explain(refusal.as_deref(), cause)
+                    .led_by("The object was not changed.")
             }
-            Self::MessageClassUnreadable(_) => format!(
-                "The object was not changed. The usual cause is a message text longer than {} characters; a raw & or < in a text is another (write &amp; and &lt;). `fractal message set` checks both and writes only the messages you name.",
-                super::message_class::TEXT_MAX
-            ),
-            Self::Read { .. } => {
-                "The write may have been applied. Read the object before writing again, so a retry does not overwrite a change that landed."
-                    .to_owned()
-            }
-            Self::LockedRead { source, .. } => format!(
-                "The object was not changed. {}",
-                source.hint().unwrap_or_default()
-            ),
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::AbandonedLock(primary) => primary.suggested_command(),
-            Self::StagedByAnother(error) => error.suggested_command(),
-            Self::Write {
-                refusal: Some(refusal),
-                ..
-            } => refusal.suggested_command(),
-            Self::Session(error) => error.suggested_command(),
-            Self::Read { .. } => Some(suggested_command::object_xml("<the object uri>")),
-            _ => None,
+            Self::DescriptionMissing(source) => source
+                .report()
+                .with_code("edit_xml_description_missing")
+                .with_hint("Add adtcore:description=\"...\" to the root element and write again; SAP refuses to save this object without one."),
+            Self::MessageClassUnreadable(source) => source
+                .report()
+                .with_code("edit_xml_message_class_unreadable")
+                .with_hint(format!(
+                    "The object was not changed. The usual cause is a message text longer than {} characters; a raw & or < in a text is another (write &amp; and &lt;). `fractal message set` checks both and writes only the messages you name.",
+                    super::message_class::TEXT_MAX
+                )),
+            Self::Read {
+                object_uri, source, ..
+            } => source
+                .report()
+                .with_code("edit_xml_verification_failed")
+                .with_hint("The write may have been applied. Read the object before writing again, so a retry does not overwrite a change that landed.")
+                .with_command(suggested_command::inactive_object_xml(object_uri)),
+            Self::LockedRead { source, .. } => source
+                .report()
+                .with_code("edit_xml_locked_read_failed")
+                .led_by("The object was not changed."),
         }
     }
 }
@@ -472,13 +433,9 @@ pub fn metadata_object_identity(
     })
 }
 
-impl MetadataObjectWriteError {
-    fn abandoned_if(self, still_locked: bool) -> Self {
-        if still_locked {
-            Self::AbandonedLock(Box::new(self))
-        } else {
-            self
-        }
+impl LockedError for MetadataObjectWriteError {
+    fn abandoned_lock(cause: Box<Self>) -> Self {
+        Self::AbandonedLock(cause)
     }
 }
 
@@ -558,18 +515,11 @@ async fn store_description(
 ) -> Result<bool, MetadataObjectWriteError> {
     let shell = read_metadata_object(sap, identity, AdtVersion::Inactive).await?;
     let xml = with_root_description(object_type, &shell, description);
-    let locked = with_object_lock(sap, &identity.object_uri, transport, async |sap, lock| {
+    let released = with_object_lock(sap, &identity.object_uri, transport, async |sap, lock| {
         write_locked_xml(sap, identity, object_type, lock, &xml).await
     })
-    .await;
-    match locked {
-        Ok(released) => Ok(released.still_locked),
-        Err(LockedWorkError::Lock(error)) => Err(MetadataObjectWriteError::Session(error)),
-        Err(LockedWorkError::Work {
-            error,
-            still_locked,
-        }) => Err(error.abandoned_if(still_locked)),
-    }
+    .await?;
+    Ok(released.still_locked)
 }
 
 /// The document with `adtcore:description` added to its root element.
@@ -720,7 +670,7 @@ pub async fn write_metadata_object(
     )
     .await?;
 
-    let locked = with_object_lock(
+    let released = with_object_lock(
         sap,
         &identity.object_uri,
         transport.as_deref(),
@@ -732,7 +682,7 @@ pub async fn write_metadata_object(
             let before = read_metadata_object(sap, &identity, AdtVersion::Inactive)
                 .await
                 .map_err(|error| match error {
-                    MetadataObjectWriteError::Read { name, source } => {
+                    MetadataObjectWriteError::Read { name, source, .. } => {
                         MetadataObjectWriteError::LockedRead { name, source }
                     }
                     other => other,
@@ -746,15 +696,9 @@ pub async fn write_metadata_object(
             Ok::<_, MetadataObjectWriteError>(before)
         },
     )
-    .await;
-    let (before, still_locked) = match locked {
-        Ok(released) => (released.value, released.still_locked),
-        Err(LockedWorkError::Lock(error)) => return Err(MetadataObjectWriteError::Session(error)),
-        Err(LockedWorkError::Work {
-            error,
-            still_locked,
-        }) => return Err(error.abandoned_if(still_locked)),
-    };
+    .await?;
+    let before = released.value;
+    let still_locked = released.still_locked;
 
     // The write landed in the inactive layer, so that is the layer to confirm.
     let stored_xml = read_metadata_object(sap, &identity, AdtVersion::Inactive)
@@ -853,6 +797,7 @@ async fn read_metadata_object(
         .await
         .map_err(|source| MetadataObjectWriteError::Read {
             name: identity.name.clone(),
+            object_uri: identity.object_uri.clone(),
             source,
         })
 }
@@ -934,6 +879,22 @@ fn xml_escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unverified_write_suggests_reading_the_version_it_wrote() {
+        let error = MetadataObjectWriteError::Read {
+            name: "ZSAMPLE".to_owned(),
+            object_uri: "/sap/bc/adt/ddic/domains/zsample".to_owned(),
+            source: SapClientError::Network {
+                url: "https://sap.example".to_owned(),
+                message: "timed out".to_owned(),
+            },
+        };
+        assert_eq!(
+            error.suggested_command().as_deref(),
+            Some("fractal object xml /sap/bc/adt/ddic/domains/zsample --version inactive")
+        );
+    }
 
     #[test]
     fn parses_only_the_types_that_have_no_source() {

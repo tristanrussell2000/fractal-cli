@@ -7,9 +7,9 @@ use crate::suggested_command;
 use super::{
     adt_version::AdtVersion,
     class_include::ClassInclude,
-    client::{SapClient, SapClientError},
+    client::SapClient,
     edit_session::{
-        AdtEditSessionError, AdtObjectLock, LockedWorkError, lock_left_hint,
+        AdtEditSessionError, AdtObjectLock, LockedError, lock_left,
         read_adt_source_in_stateful_session, with_object_lock, write_adt_source,
     },
     editable_source::{
@@ -23,7 +23,7 @@ use super::{
     staged_work::{OthersStagedWork, staged_by_another},
     worklist::{AdtInactiveSourceProbeError, read_worklist},
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::source_change::same_except_trailing_whitespace;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +69,7 @@ pub enum AdtInactiveSourceDiscardError {
     #[error(transparent)]
     PackageNotAllowed(#[from] PackageAuthorizationError),
     #[error("ADT edit session failed while discarding inactive source: {0}")]
-    Session(#[source] AdtEditSessionError),
+    Session(#[from] AdtEditSessionError),
     #[error("could not determine whether the locked object has inactive source: {0}")]
     InactiveVersionProbe(#[source] AdtInactiveSourceProbeError),
     #[error("{object_type} object '{name}' has no inactive source to discard")]
@@ -128,139 +128,65 @@ pub enum AdtInactiveSourceDiscardError {
     AbandonedLock(Box<Self>),
 }
 
-impl AdtInactiveSourceDiscardError {
-    #[must_use]
-    pub fn sap_error(&self) -> Option<&SapClientError> {
-        match self {
-            Self::PackageNotAllowed(error) => error.sap_error(),
-            Self::AbandonedLock(primary) => primary.sap_error(),
-            Self::ActiveSourceRead(error)
-            | Self::InactiveSourceRead(error)
-            | Self::RestoredSourceRead(error) => error.sap_error(),
-            Self::Session(error) => error.sap_error(),
-            Self::InactiveVersionProbe(error) => error.sap_error(),
-            Self::RestoredSourceActivation(error) => error.sap_error(),
-            Self::Validation(_)
-            | Self::NoInactiveVersion { .. }
-            | Self::StagedByAnother { .. }
-            | Self::RestoreVerificationMismatch { .. }
-            | Self::ActiveSourceChanged { .. }
-            | Self::RestoredStreamNotPublished { .. } => None,
-        }
+impl LockedError for AdtInactiveSourceDiscardError {
+    fn abandoned_lock(cause: Box<Self>) -> Self {
+        Self::AbandonedLock(cause)
     }
 }
 
-impl AdtInactiveSourceDiscardError {
-    fn abandoned_if(self, still_locked: bool) -> Self {
-        if still_locked {
-            Self::AbandonedLock(Box::new(self))
-        } else {
-            self
-        }
-    }
-}
-
-impl ReportableError for AdtInactiveSourceDiscardError {
-    fn code(&self) -> &'static str {
+impl Reports for AdtInactiveSourceDiscardError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::AbandonedLock(primary) => primary.code(),
-            Self::Validation(error) => error.code(),
-            Self::PackageNotAllowed(error) => error.code(),
-            Self::Session(error) if error.is_transport_refusal() => error.code(),
-            Self::Session(
-                AdtEditSessionError::LockFailed { .. }
-                | AdtEditSessionError::LockHandleMissing { .. },
-            ) => "edit_discard_lock_failed",
-            Self::Session(AdtEditSessionError::SourceWriteFailed { .. }) => {
-                "edit_discard_restore_write_failed"
+            Self::AbandonedLock(cause) => lock_left(cause.report()),
+            Self::Validation(error @ AdtEditTargetValidationError::InvalidTransport(_)) => {
+                error.report().with_hint("Use a parent transport request containing 1-20 ASCII letters or digits, for example AB1K900575.")
             }
-            Self::Session(
-                error @ (AdtEditSessionError::UnlockFailed(_)
-                | AdtEditSessionError::IncludeCreateFailed { .. }),
-            ) => error.code(),
-            Self::InactiveVersionProbe(_) => "edit_discard_inactive_probe_failed",
-            Self::NoInactiveVersion { .. } => "edit_discard_no_inactive_source",
-            Self::StagedByAnother { .. } => "edit_staged_by_another_user",
-            Self::ActiveSourceRead(_) => "edit_discard_active_read_failed",
-            Self::InactiveSourceRead(_) => "edit_discard_inactive_read_failed",
-            Self::RestoredSourceRead(_) => "edit_discard_restore_read_failed",
-            Self::RestoreVerificationMismatch { .. } => "edit_discard_restore_mismatch",
-            Self::RestoredSourceActivation(_) => "edit_discard_activation_failed",
-            Self::ActiveSourceChanged { .. } => "edit_discard_active_source_changed",
-            Self::RestoredStreamNotPublished { .. } => "edit_discard_include_not_published",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::AbandonedLock(primary) => lock_left_hint(primary.hint()),
-            Self::ActiveSourceRead(error)
-            | Self::InactiveSourceRead(error)
-            | Self::RestoredSourceRead(error) => error.hint()?,
-            Self::Validation(AdtEditTargetValidationError::InvalidTransport(_)) => {
-                "Use a parent transport request containing 1-20 ASCII letters or digits, for example AB1K900575."
-                    .to_owned()
+            Self::Validation(error) => error.report(),
+            Self::PackageNotAllowed(error) => error.report(),
+            Self::Session(error) => error.report_as(
+                "edit_discard_lock_failed",
+                "edit_discard_restore_write_failed",
+            ),
+            Self::InactiveVersionProbe(error) => error
+                .report()
+                .with_code("edit_discard_inactive_probe_failed"),
+            Self::NoInactiveVersion { .. } => Report::new("edit_discard_no_inactive_source")
+                .with_hint("There are no visible unactivated changes to discard."),
+            Self::StagedByAnother { work, .. } => Report::new("edit_staged_by_another_user")
+                .with_hint(format!(
+                    "Nothing was discarded. A discard removes only your own unactivated work; {}'s is theirs to activate or discard.",
+                    work.author
+                )),
+            Self::ActiveSourceRead(error) => {
+                error.report().with_code("edit_discard_active_read_failed")
             }
-            Self::Validation(error) => error.hint()?,
-            Self::PackageNotAllowed(error) => error.hint()?,
-            Self::Session(error) => error.hint()?,
-            Self::InactiveVersionProbe(error) => error.hint()?,
-            Self::NoInactiveVersion { .. } => {
-                "There are no visible unactivated changes to discard.".to_owned()
+            Self::InactiveSourceRead(error) => {
+                error.report().with_code("edit_discard_inactive_read_failed")
             }
-            Self::StagedByAnother { work, .. } => format!(
-                "Nothing was discarded. A discard removes only your own unactivated work; {}'s is theirs to activate or discard.",
-                work.author
-            ),
-            Self::RestoreVerificationMismatch { identity, .. } => format!(
-                "The inactive source was overwritten but not activated because SAP did not preserve the active bytes exactly. Inspect both versions before continuing, starting with `{}`.",
-                identity.read_command(AdtVersion::Inactive)
-            ),
-            Self::RestoredSourceActivation(error) => format!(
-                "The inactive source now contains the previous active source, but activation did not complete. {}",
-                error.hint().unwrap_or_default()
-            ),
-            Self::RestoredStreamNotPublished { .. } => {
-                "The include's active version was written back as pending, then the class was activated without it. The class document shows which includes are still pending.".to_owned()
+            Self::RestoredSourceRead(error) => {
+                error.report().with_code("edit_discard_restore_read_failed")
             }
-            Self::ActiveSourceChanged { identity, .. } => format!(
-                "Do not retry blindly: a discard must preserve active source exactly, so inspect the object history, starting with `{}`.",
-                identity.read_command(AdtVersion::Active)
-            ),
-        })
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    ///
-    /// A failed unlock after the restore write returns `None` even though its
-    /// remedy is known: finishing the discard requires `fractal edit activate`,
-    /// a mutation, so that instruction stays in prose where a caller decides.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::PackageNotAllowed(error) => error.suggested_command(),
-            Self::AbandonedLock(primary) => primary.suggested_command(),
             Self::RestoreVerificationMismatch { identity, .. } => {
-                Some(identity.read_command(AdtVersion::Inactive))
+                let read = identity.read_command(AdtVersion::Inactive);
+                Report::new("edit_discard_restore_mismatch")
+                    .with_hint(format!("The inactive source was overwritten but not activated because SAP did not preserve the active bytes exactly. Inspect both versions before continuing, starting with `{read}`."))
+                    .with_command(read)
+            }
+            Self::RestoredSourceActivation(error) => error
+                .report()
+                .with_code("edit_discard_activation_failed")
+                .led_by("The inactive source now contains the previous active source, but activation did not complete."),
+            Self::RestoredStreamNotPublished { identity } => {
+                Report::new("edit_discard_include_not_published")
+                    .with_hint("The include's active version was written back as pending, then the class was activated without it. The class document shows which includes are still pending.")
+                    .with_command(suggested_command::object_xml(&identity.object_uri))
             }
             Self::ActiveSourceChanged { identity, .. } => {
-                Some(identity.read_command(AdtVersion::Active))
+                let read = identity.read_command(AdtVersion::Active);
+                Report::new("edit_discard_active_source_changed")
+                    .with_hint(format!("Do not retry blindly: a discard must preserve active source exactly, so inspect the object history, starting with `{read}`."))
+                    .with_command(read)
             }
-            Self::RestoredStreamNotPublished { identity } => {
-                Some(suggested_command::object_xml(&identity.object_uri))
-            }
-            Self::ActiveSourceRead(error)
-            | Self::InactiveSourceRead(error)
-            | Self::RestoredSourceRead(error) => error.suggested_command(),
-            Self::RestoredSourceActivation(error) => error.suggested_command(),
-            Self::Session(error) => error.suggested_command(),
-            Self::Validation(_)
-            | Self::InactiveVersionProbe(_)
-            | Self::NoInactiveVersion { .. }
-            | Self::StagedByAnother { .. } => None,
         }
     }
 }
@@ -323,17 +249,10 @@ pub async fn discard_inactive_adt_source(
     .await;
     let (prepared, still_locked) = match locked {
         Ok(released) => (released.value, released.still_locked),
-        Err(LockedWorkError::Lock(error)) => {
-            return Err(AdtInactiveSourceDiscardError::Session(error));
+        Err(AdtInactiveSourceDiscardError::NoInactiveVersion { object_type, name }) => {
+            return Err(nothing_of_yours(sap, &identity, object_type, name).await);
         }
-        Err(LockedWorkError::Work {
-            error: AdtInactiveSourceDiscardError::NoInactiveVersion { object_type, name },
-            still_locked: false,
-        }) => return Err(nothing_of_yours(sap, &identity, object_type, name).await),
-        Err(LockedWorkError::Work {
-            error,
-            still_locked,
-        }) => return Err(error.abandoned_if(still_locked)),
+        Err(error) => return Err(error),
     };
     let abandoned = |error: AdtInactiveSourceDiscardError| error.abandoned_if(still_locked);
 
