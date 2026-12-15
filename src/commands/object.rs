@@ -425,20 +425,21 @@ fn render_object_search_readable(result: &ObjectSearchResultOutput) -> String {
         result.package_patterns.join(", "),
         result.package_patterns_source
     );
+    let capped = if result.possibly_truncated_by_sap_cap {
+        format!(
+            "; SAP stopped at {}, so there may be more: narrow the query",
+            result.sap_search_cap
+        )
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         output,
-        "hits: {} of {} (offset {}, limit {})",
+        "hits: {} of {} (offset {}, limit {}{capped})",
         result.returned, result.total_matching, result.offset, result.limit
     );
     if let Some(next_offset) = result.next_offset {
         let _ = writeln!(output, "next offset: {next_offset}");
-    }
-    if result.possibly_truncated_by_sap_cap {
-        let _ = writeln!(
-            output,
-            "warning: SAP caps a search at {} hits, so matches may be missing",
-            result.sap_search_cap
-        );
     }
 
     let columns = [
@@ -996,9 +997,10 @@ mod tests {
 
         let rendered = render_object_search_readable(&result);
 
-        assert!(rendered.contains("hits: 1 of 42 (offset 0, limit 1)"));
+        assert!(rendered.contains(
+            "hits: 1 of 42 (offset 0, limit 1; SAP stopped at 100, so there may be more: narrow the query)"
+        ));
         assert!(rendered.contains("next offset: 1"));
-        assert!(rendered.contains("SAP caps a search at 100 hits"));
         assert!(rendered.contains("ZCL_SAMPLE"));
         assert!(rendered.contains("Sample class"));
     }

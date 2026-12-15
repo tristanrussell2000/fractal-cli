@@ -48,6 +48,7 @@ pub enum AdtObjectType {
     ProgP,
     EnhoXhh,
     EnhoXhb,
+    EnhsXs,
     EnhsXsb,
     EnhsXsd,
     EnhsXb,
@@ -79,6 +80,7 @@ impl AdtObjectType {
             "PROG/P" => Self::ProgP,
             "ENHO/XHH" => Self::EnhoXhh,
             "ENHO/XHB" => Self::EnhoXhb,
+            "ENHS/XS" => Self::EnhsXs,
             "ENHS/XSB" => Self::EnhsXsb,
             "ENHS/XSD" => Self::EnhsXsd,
             "ENHS/XB" => Self::EnhsXb,
@@ -110,6 +112,7 @@ impl AdtObjectType {
             Self::ProgP => "PROG/P",
             Self::EnhoXhh => "ENHO/XHH",
             Self::EnhoXhb => "ENHO/XHB",
+            Self::EnhsXs => "ENHS/XS",
             Self::EnhsXsb => "ENHS/XSB",
             Self::EnhsXsd => "ENHS/XSD",
             Self::EnhsXb => "ENHS/XB",
@@ -143,7 +146,7 @@ impl AdtObjectType {
             Self::FugrFf => RepositoryKind::Func,
             Self::ProgP => RepositoryKind::Prog,
             Self::EnhoXhh | Self::EnhoXhb => RepositoryKind::Enho,
-            Self::EnhsXsb | Self::EnhsXsd | Self::EnhsXb => RepositoryKind::Enhs,
+            Self::EnhsXs | Self::EnhsXsb | Self::EnhsXsd | Self::EnhsXb => RepositoryKind::Enhs,
             Self::Unknown(_) => RepositoryKind::Other,
         }
     }
@@ -232,6 +235,21 @@ impl RepositoryKind {
             Self::Enhs => "ENHS",
             Self::Other => "OTHER",
         }
+    }
+
+    /// The value of the repository search's `objectType` parameter that
+    /// selects this kind, narrowed to the subtype where SAP's main type would
+    /// mix kinds (`TABL` is tables and structures). `OTHER` has none.
+    #[must_use]
+    pub const fn search_object_type(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Tabl => "TABL/DT",
+            Self::Stru => "TABL/DS",
+            Self::Fugr => "FUGR/F",
+            Self::Func => "FUGR/FF",
+            Self::Other => return None,
+            kind => kind.as_str(),
+        })
     }
 
     /// Every known kind, in the same order as [`Self::as_str`].
@@ -394,10 +412,27 @@ mod tests {
             ("TABL/DS", RepositoryKind::Stru),
             ("DDLS/DF", RepositoryKind::Ddls),
             ("ENHS/XSD", RepositoryKind::Enhs),
+            ("ENHS/XS", RepositoryKind::Enhs),
             ("UNKNOWN/X", RepositoryKind::Other),
         ];
         for (object_type, expected) in cases {
             assert_eq!(AdtObjectType::parse(object_type).kind(), expected);
         }
+    }
+
+    #[test]
+    fn a_kind_is_searched_for_by_the_type_that_selects_only_it() {
+        for kind in RepositoryKind::ALL {
+            let Some(object_type) = kind.search_object_type() else {
+                assert_eq!(kind, RepositoryKind::Other);
+                continue;
+            };
+            if let Some((_, _)) = object_type.split_once('/') {
+                assert_eq!(AdtObjectType::parse(object_type).kind(), kind);
+            } else {
+                assert_eq!(object_type, kind.as_str());
+            }
+        }
+        assert_eq!(RepositoryKind::Stru.search_object_type(), Some("TABL/DS"));
     }
 }

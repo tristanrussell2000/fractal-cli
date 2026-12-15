@@ -13,6 +13,12 @@
 
 ### Fixed
 
+- **`object search --kind` finds objects beyond SAP's first 500 hits.** The kind was filtered
+  locally after SAP's cap, so `object search 'Z*' --kind PROG` found no programs when the first
+  500 hits were other types. SAP now filters by type before the cap. `--kind ENHS` also finds
+  enhancement spots typed `ENHS/XS`, which were listed as `OTHER`.
+- A capped search says so on its count line, "SAP stopped at 500, so there may be more", instead
+  of on a separate warning line.
 - **`edit patch` refuses to patch another user's unactivated edit**, naming them, as `edit set`
   does (`edit_staged_by_another_user`). The patch made their change yours, published by your next
   activation. `--force` or a matching `--expected-sha256` overrides it.

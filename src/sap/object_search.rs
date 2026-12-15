@@ -123,7 +123,8 @@ pub async fn search_objects(
         .filter(|patterns| !patterns.is_empty())
         .unwrap_or_else(|| profile.customer_namespaces.clone());
     let queries = build_search_queries(query, &patterns);
-    let responses = fetch_search_responses(sap, &queries).await;
+    let object_type = options.kind.and_then(RepositoryKind::search_object_type);
+    let responses = fetch_search_responses(sap, &queries, object_type).await;
     let aggregated = aggregate_search_results(responses, &patterns, options.kind)?;
     let (total, hits) = page_search_results(aggregated.hits, options.offset, options.limit);
 
@@ -167,13 +168,15 @@ fn build_search_queries(query: &str, patterns: &[String]) -> Vec<String> {
 async fn fetch_search_responses(
     sap: &SapClient,
     queries: &[String],
+    object_type: Option<&str>,
 ) -> Vec<Result<String, SapClientError>> {
     futures::future::join_all(queries.iter().map(|search_query| async {
-        let query_params = [
+        let mut query_params = vec![
             ("operation", "quickSearch"),
             ("query", search_query.as_str()),
             ("maxResults", "500"),
         ];
+        query_params.extend(object_type.map(|object_type| ("objectType", object_type)));
         sap.get_text_with_query(SEARCH_PATH, &query_params).await
     }))
     .await

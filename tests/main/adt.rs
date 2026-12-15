@@ -35,6 +35,7 @@ async fn search_objects_queries_adt_and_filters_deduplicates_and_pages() {
         .and(path(SEARCH_PATH))
         .and(query_param("operation", "quickSearch"))
         .and(query_param("maxResults", "500"))
+        .and(query_param("objectType", "CLAS"))
         .and(query_param("query", "VERSION*"))
         .and(basic_auth("developer", "password"))
         .respond_with(ResponseTemplate::new(200).set_body_string(
@@ -52,6 +53,7 @@ async fn search_objects_queries_adt_and_filters_deduplicates_and_pages() {
         .and(path(SEARCH_PATH))
         .and(query_param("operation", "quickSearch"))
         .and(query_param("maxResults", "500"))
+        .and(query_param("objectType", "CLAS"))
         .and(query_param("query", "Z*VERSION*"))
         .and(basic_auth("developer", "password"))
         .respond_with(ResponseTemplate::new(200).set_body_string(
