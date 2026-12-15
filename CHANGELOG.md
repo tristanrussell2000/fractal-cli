@@ -13,6 +13,11 @@
 
 ### Fixed
 
+- **`query` and `table data` can page past row 5,000.** The 5,000-row maximum covered `--offset`
+  plus `--limit`, so later rows were unreachable and a `next_offset` of 5000 was refused. A page is
+  now at most 5,000 rows and can end at row 100,000. The refusals say which limit was hit and how
+  to read on: `page_too_large` and `page_out_of_reach` replace `table_preview_range_too_large`,
+  whose message talked about a "table-data range" even for `query`.
 - **`query` reports only a total it has counted.** Its total was SAP's, which counts the rows a
   statement matches rather than returns, so `COUNT(*)` printed `rows: 1 of 21` (or `1 of 0`) and
   a `next_offset` that fetched nothing; `MAX`, `SELECT SINGLE` and `DISTINCT` did the same. `query`

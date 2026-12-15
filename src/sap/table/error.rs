@@ -128,10 +128,10 @@ pub enum TableError {
         "the statement has a stretch of {length} characters with no blank or comma outside a literal, and SAP accepts lines of at most 255: {excerpt}"
     )]
     QueryLineTooLong { length: usize, excerpt: String },
-    #[error(
-        "the requested table-data range ends at row {requested}, above the maximum of {maximum}"
-    )]
-    PreviewRangeTooLarge { requested: usize, maximum: usize },
+    #[error("--limit {limit} is above the maximum of {maximum} rows a page")]
+    PageTooLarge { limit: usize, maximum: usize },
+    #[error("the page ends at row {page_end}, and --offset reaches row {maximum} at most")]
+    PageOutOfReach { page_end: usize, maximum: usize },
 }
 
 impl TableError {
@@ -162,7 +162,8 @@ impl ReportableError for TableError {
             Self::QueryMustBeSelect => "table_query_must_be_select",
             Self::QueryContainsSemicolon => "table_query_contains_semicolon",
             Self::QueryLineTooLong { .. } => "table_query_line_too_long",
-            Self::PreviewRangeTooLarge { .. } => "table_preview_range_too_large",
+            Self::PageTooLarge { .. } => "page_too_large",
+            Self::PageOutOfReach { .. } => "page_out_of_reach",
         }
     }
 
@@ -216,9 +217,13 @@ impl ReportableError for TableError {
                 "Nothing was sent. Add a blank or a line break in that stretch, outside its literals; Fractal breaks longer lines there itself."
                     .to_owned(),
             ),
-            Self::PreviewRangeTooLarge { maximum, .. } => Some(format!(
-                "Reduce --offset or --limit so offset + limit is at most {maximum}."
+            Self::PageTooLarge { maximum, .. } => Some(format!(
+                "Read it in pages: --limit {maximum}, then --offset {maximum} with the same limit, and so on."
             )),
+            Self::PageOutOfReach { .. } => Some(
+                "With `query`, ORDER BY a key and continue from the last value read with WHERE KEY > 'last value'. That is also faster than a deep --offset, which reads every row before the page."
+                    .to_owned(),
+            ),
         }
     }
 

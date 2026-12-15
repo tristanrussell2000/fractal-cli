@@ -15,7 +15,12 @@ use crate::sap::{
 
 const DDIC_PREVIEW_PATH: &str = "/sap/bc/adt/datapreview/ddic";
 const FREESTYLE_PREVIEW_PATH: &str = "/sap/bc/adt/datapreview/freestyle";
-const MAX_PREVIEW_ROWS: usize = 5_000;
+/// The most rows one page returns.
+const MAX_PAGE_ROWS: usize = 5_000;
+/// The furthest row a page can end at. A page is cut from every row before it,
+/// so a deep one costs what reading from the start would: 100,000 rows of 15
+/// columns are 73 MB.
+const MAX_REACH_ROWS: usize = 100_000;
 /// The most tables a failed query's diagnosis reads fields for.
 const MAX_DIAGNOSED_SOURCES: usize = 4;
 
@@ -482,14 +487,20 @@ fn merge_column_metadata(columns: &mut [TableColumn], metadata: &[TableColumn]) 
 }
 
 fn preview_row_count(offset: usize, limit: usize) -> Result<usize, TableError> {
-    let requested = offset.saturating_add(limit);
-    if requested > MAX_PREVIEW_ROWS {
-        return Err(TableError::PreviewRangeTooLarge {
-            requested,
-            maximum: MAX_PREVIEW_ROWS,
+    if limit > MAX_PAGE_ROWS {
+        return Err(TableError::PageTooLarge {
+            limit,
+            maximum: MAX_PAGE_ROWS,
         });
     }
-    Ok(requested.max(1))
+    let page_end = offset.saturating_add(limit);
+    if page_end > MAX_REACH_ROWS {
+        return Err(TableError::PageOutOfReach {
+            page_end,
+            maximum: MAX_REACH_ROWS,
+        });
+    }
+    Ok(page_end.max(1))
 }
 
 fn apply_local_page(result: &mut TableDataResult, offset: usize, limit: usize) {
@@ -1022,11 +1033,16 @@ mod tests {
     }
 
     #[test]
-    fn rejects_preview_ranges_above_the_endpoint_limit() {
-        assert_eq!(
-            preview_row_count(4_950, 100).unwrap_err().code(),
-            "table_preview_range_too_large"
-        );
+    fn a_page_is_capped_by_its_size_and_by_its_reach() {
+        let too_large = preview_row_count(0, 5_001).unwrap_err();
+        assert_eq!(too_large.code(), "page_too_large");
+        assert!(too_large.hint().unwrap().contains("--limit 5000"));
+
+        assert_eq!(preview_row_count(4_950, 100).unwrap(), 5_050);
+        assert_eq!(preview_row_count(95_000, 5_000).unwrap(), 100_000);
+        let out_of_reach = preview_row_count(95_001, 5_000).unwrap_err();
+        assert_eq!(out_of_reach.code(), "page_out_of_reach");
+        assert!(out_of_reach.to_string().contains("100001"));
     }
 
     #[test]

@@ -1263,10 +1263,11 @@ pub struct TableDataArgs {
     /// `OpenSQL` WHERE fragment.
     #[arg(long = "where")]
     pub(crate) where_clause: Option<String>,
-    /// Number of matching rows to skip locally.
+    /// Number of matching rows to skip locally. Every row before the page is
+    /// still read, so a page can end at row 100,000 at most.
     #[arg(long, default_value_t = 0)]
     pub(crate) offset: usize,
-    /// Maximum number of rows to return.
+    /// Maximum number of rows to return, at most 5,000.
     #[arg(long, default_value_t = 100)]
     pub(crate) limit: usize,
     /// Add each column's data element, DDIC type and key flag to the output.
@@ -1289,10 +1290,11 @@ pub struct QueryArgs {
     /// Complete `OpenSQL` SELECT statement. Use `-` to read it from standard input.
     #[arg(allow_hyphen_values = true)]
     pub(crate) query: String,
-    /// Number of matching rows to skip locally.
+    /// Number of matching rows to skip locally. Every row before the page is
+    /// still read, so a page can end at row 100,000 at most.
     #[arg(long, default_value_t = 0)]
     pub(crate) offset: usize,
-    /// Maximum number of rows to return.
+    /// Maximum number of rows to return, at most 5,000.
     #[arg(long, default_value_t = 100)]
     pub(crate) limit: usize,
 }
