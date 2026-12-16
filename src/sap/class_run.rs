@@ -4,7 +4,10 @@ use reqwest::header::{ACCEPT, HeaderMap, HeaderValue};
 use thiserror::Error;
 
 use super::client::{SapClient, SapClientError};
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::{
+    reportable_error::{Report, ReportableError, Reports},
+    suggested_command,
+};
 
 const CLASSRUN_PATH: &str = "/sap/bc/adt/oo/classrun";
 
@@ -31,46 +34,19 @@ pub enum ClassRunError {
     },
 }
 
-impl ClassRunError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for ClassRunError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap { source, .. } => Some(source),
-            Self::InvalidName { .. } => None,
-        }
-    }
-}
-
-impl ReportableError for ClassRunError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::InvalidName { .. } => "class_run_name_invalid",
-            Self::Sap { .. } => "class_run_failed",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::InvalidName { .. } => {
-                "An ABAP class name is at most 30 characters of A-Z, 0-9, underscore or slash."
-                    .to_owned()
-            }
-            Self::Sap { source, .. } => source.hint()?,
-        })
-    }
-
-    /// A server error during a run is the class failing, and the dump says why.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::Sap { source, .. } if is_server_error(source) => {
-                Some(crate::suggested_command::dump_show_latest())
-            }
-            Self::Sap { source, .. } => source.suggested_command(),
-            Self::InvalidName { .. } => None,
+            Self::InvalidName { .. } => Report::new("class_run_name_invalid").with_hint(
+                "An ABAP class name is at most 30 characters of A-Z, 0-9, underscore or slash.",
+            ),
+            // A server error during a run is the class failing, and the dump
+            // says why.
+            Self::Sap { source, .. } if is_server_error(source) => source
+                .report()
+                .with_code("class_run_failed")
+                .with_command(suggested_command::dump_show_latest()),
+            Self::Sap { source, .. } => source.report().with_code("class_run_failed"),
         }
     }
 }

@@ -29,7 +29,7 @@ use super::{
     staged_work::{StagedInclude, read_staged_by_anyone},
     worklist::{AdtInactiveSourceProbeError, Worklist, probe_inactive_adt_source, read_worklist},
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdtSourceActivationRequest {
@@ -147,147 +147,105 @@ pub enum AdtSourceActivationError {
     },
 }
 
-impl AdtSourceActivationError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
-        match self {
-            Self::PackageNotAllowed(error) => error.sap_error(),
-            Self::InactiveSourceRead(error)
-            | Self::ActiveSourceRead { source: error, .. }
-            | Self::BeforeImageUnreadable { source: error, .. } => error.sap_error(),
-            Self::InactiveVersionProbe(error) | Self::PostActivationProbe { source: error, .. } => {
-                error.sap_error()
-            }
-            Self::ActivationRequest { source, .. } => Some(source),
-            Self::Precheck(error) => error.sap_error(),
-            Self::TransportAttachment(error) => error.sap_error(),
-            Self::Journal(_)
-            | Self::Validation(_)
-            | Self::NoInactiveVersion { .. }
-            | Self::PrecheckRejected { .. }
-            | Self::ActivationResponseInvalid(_)
-            | Self::ActivationRefused { .. }
-            | Self::VerificationMismatch { .. } => None,
-        }
-    }
+fn check_inactive(identity: &EditableAdtSourceIdentity) -> String {
+    suggested_command::edit_check(
+        identity.object_type.as_str(),
+        &identity.name,
+        AdtVersion::Inactive.as_str(),
+    )
 }
 
-impl ReportableError for AdtSourceActivationError {
-    fn code(&self) -> &'static str {
+/// A read that failed after the activation request, so its outcome is unknown.
+fn may_have_activated(identity: &EditableAdtSourceIdentity, unread: Report) -> Report {
+    let read = identity.read_command(AdtVersion::Active);
+    unread
+        .with_hint(format!("Activation may have succeeded. Read both active source and the inactive-object state before retrying. Run `{read}`."))
+        .with_command(read)
+}
+
+impl Reports for AdtSourceActivationError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Validation(error) => error.code(),
-            Self::Journal(error) => error.code(),
-            Self::PackageNotAllowed(error) => error.code(),
-            Self::InactiveVersionProbe(_) => "edit_activation_inactive_probe_failed",
-            Self::NoInactiveVersion { .. } => "edit_activation_no_inactive_source",
-            Self::InactiveSourceRead(_) => "edit_activation_inactive_read_failed",
-            Self::Precheck(_) => "edit_activation_precheck_failed",
-            Self::PrecheckRejected { .. } => "edit_activation_precheck_rejected",
-            Self::TransportAttachment(error) if error.is_transport_refusal() => error.code(),
-            Self::TransportAttachment(_) => "edit_activation_transport_failed",
-            Self::ActivationRequest { .. } => "edit_activation_request_failed",
-            Self::ActivationResponseInvalid(_) => "edit_activation_response_invalid",
-            Self::ActivationRefused { .. } => "edit_activation_refused",
-            Self::ActiveSourceRead { .. } => "edit_activation_active_read_failed",
-            Self::BeforeImageUnreadable { .. } => "edit_activation_before_image_unreadable",
-            Self::PostActivationProbe { .. } => "edit_activation_verification_probe_failed",
-            Self::VerificationMismatch { .. } => "edit_activation_verification_mismatch",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Validation(AdtEditTargetValidationError::InvalidTransport(_)) => {
-                "Use a parent transport request containing 1-20 ASCII letters or digits, for example AB1K900575."
-                    .to_owned()
+            Self::Validation(error @ AdtEditTargetValidationError::InvalidTransport(_)) => {
+                error.report().with_hint("Use a parent transport request containing 1-20 ASCII letters or digits, for example AB1K900575.")
             }
-            Self::Validation(error) => error.hint()?,
-            Self::Journal(error) => error.hint()?,
-            Self::PackageNotAllowed(error) => error.hint()?,
-            Self::InactiveVersionProbe(error) => error.hint()?,
-            Self::NoInactiveVersion { identity } => format!(
-                "Create or save an inactive change first. Run `{}` to inspect what is already live.",
-                identity.read_command(AdtVersion::Active)
-            ),
-            Self::InactiveSourceRead(error) => error.hint()?,
-            Self::Precheck(error) => error.hint()?,
+            Self::Validation(error) => error.report(),
+            Self::Journal(error) => error.report(),
+            Self::PackageNotAllowed(error) => error.report(),
+            Self::InactiveVersionProbe(error) => error
+                .report()
+                .with_code("edit_activation_inactive_probe_failed"),
+            Self::NoInactiveVersion { identity } => {
+                let read = identity.read_command(AdtVersion::Active);
+                Report::new("edit_activation_no_inactive_source")
+                    .with_hint(format!("Create or save an inactive change first. Run `{read}` to inspect what is already live."))
+                    .with_command(read)
+            }
+            Self::InactiveSourceRead(error) => error
+                .report()
+                .with_code("edit_activation_inactive_read_failed"),
+            // The check suggests reading the source instead, which says nothing
+            // about why the activation could not go ahead.
+            Self::Precheck(error) => error
+                .report()
+                .with_code("edit_activation_precheck_failed")
+                .without_command(),
             Self::PrecheckRejected {
                 identity, messages, ..
-            } => first_message_hint(
-                messages
+            } => {
+                let check = check_inactive(identity);
+                let found: Vec<_> = messages
                     .iter()
                     .map(AdtSourceCheckMessage::located_text)
-                    .collect::<Vec<_>>()
-                    .iter()
-                    .map(String::as_str),
-                &format!(
-                    "Run `{}` to inspect every syntax finding.",
-                    suggested_command::edit_check(identity.object_type.as_str(), &identity.name, AdtVersion::Inactive.as_str())
-                ),
+                    .collect();
+                Report::new("edit_activation_precheck_rejected")
+                    .with_hint(first_message_hint(
+                        found.iter().map(String::as_str),
+                        &format!("Run `{check}` to inspect every syntax finding."),
+                    ))
+                    .with_command(check)
+            }
+            Self::TransportAttachment(error) if error.is_transport_refusal() => error.report(),
+            Self::TransportAttachment(error) => {
+                error.report().with_code("edit_activation_transport_failed")
+            }
+            Self::ActivationRequest { identity, source } => {
+                let check = check_inactive(identity);
+                source
+                    .report()
+                    .with_code("edit_activation_request_failed")
+                    .with_hint(format!("The request may have reached SAP. Re-run `{check}` before retrying activation."))
+                    .with_command(check)
+            }
+            Self::ActivationResponseInvalid(_) => Report::new("edit_activation_response_invalid")
+                .with_hint("SAP did not clear the inactive version, and its response could not be interpreted; inspect the object in ADT before retrying."),
+            Self::ActivationRefused { messages, .. } => Report::new("edit_activation_refused")
+                .with_hint(first_message_hint(
+                    messages.iter().map(|message| message.text.as_str()),
+                    "Review SAP's activation messages and the object's transport before retrying.",
+                )),
+            Self::BeforeImageUnreadable { source, .. } => source
+                .report()
+                .with_code("edit_activation_before_image_unreadable")
+                .with_hint("Nothing was activated. Retry; or pass --no-journal to activate without a record, which leaves this activation impossible to undo."),
+            Self::ActiveSourceRead { identity, source } => may_have_activated(
+                identity,
+                source
+                    .report()
+                    .with_code("edit_activation_active_read_failed"),
             ),
-            Self::TransportAttachment(error) => error.hint()?,
-            Self::ActivationRequest { identity, .. } => format!(
-                "The request may have reached SAP. Re-run `{}` before retrying activation.",
-                suggested_command::edit_check(identity.object_type.as_str(), &identity.name, AdtVersion::Inactive.as_str())
+            Self::PostActivationProbe { identity, source } => may_have_activated(
+                identity,
+                source
+                    .report()
+                    .with_code("edit_activation_verification_probe_failed"),
             ),
-            Self::ActivationResponseInvalid(_) => {
-                "SAP did not clear the inactive version, and its response could not be interpreted; inspect the object in ADT before retrying."
-                    .to_owned()
+            Self::VerificationMismatch { identity, .. } => {
+                let read = identity.read_command(AdtVersion::Active);
+                Report::new("edit_activation_verification_mismatch")
+                    .with_hint(format!("Do not retry blindly: SAP activated different source than the version Fractal prechecked. Review the object history, starting with `{read}`."))
+                    .with_command(read)
             }
-            Self::ActivationRefused { messages, .. } => first_message_hint(
-                messages.iter().map(|message| message.text.as_str()),
-                "Review SAP's activation messages and the object's transport before retrying.",
-            ),
-            Self::BeforeImageUnreadable { .. } => {
-                "Nothing was activated. Retry; or pass --no-journal to activate without a record, which leaves this activation impossible to undo.".to_owned()
-            }
-            Self::ActiveSourceRead { identity, .. } | Self::PostActivationProbe { identity, .. } => {
-                format!(
-                    "Activation may have succeeded. Read both active source and the inactive-object state before retrying. Run `{}`.",
-                    identity.read_command(AdtVersion::Active)
-                )
-            }
-            Self::VerificationMismatch { identity, .. } => format!(
-                "Do not retry blindly: SAP activated different source than the version Fractal prechecked. Review the object history, starting with `{}`.",
-                identity.read_command(AdtVersion::Active)
-            ),
-        })
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    ///
-    /// Transport attachment failures return `None`: their remedy is to retry
-    /// the activation with a different request, which is a mutation.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::PackageNotAllowed(error) => error.suggested_command(),
-            Self::NoInactiveVersion { identity }
-            | Self::ActiveSourceRead { identity, .. }
-            | Self::PostActivationProbe { identity, .. }
-            | Self::VerificationMismatch { identity, .. } => {
-                Some(identity.read_command(AdtVersion::Active))
-            }
-            Self::PrecheckRejected { identity, .. } | Self::ActivationRequest { identity, .. } => {
-                Some(suggested_command::edit_check(
-                    identity.object_type.as_str(),
-                    &identity.name,
-                    AdtVersion::Inactive.as_str(),
-                ))
-            }
-            Self::InactiveSourceRead(error) | Self::BeforeImageUnreadable { source: error, .. } => {
-                error.suggested_command()
-            }
-            Self::TransportAttachment(error) => error.suggested_command(),
-            Self::Journal(_)
-            | Self::Validation(_)
-            | Self::InactiveVersionProbe(_)
-            | Self::Precheck(_)
-            | Self::ActivationResponseInvalid(_)
-            | Self::ActivationRefused { .. } => None,
         }
     }
 }
@@ -717,7 +675,7 @@ async fn read_active_source_if_any(
         Ok(read) => Ok(Some(read.snapshot.source)),
         // Only a 404 means there is no active version. Anything else recorded
         // as absent would make an undo treat this as the first activation.
-        Err(error) if error.sap_error().is_some_and(SapClientError::is_not_found) => Ok(None),
+        Err(error) if error.is_not_found() => Ok(None),
         Err(source) => Err(AdtSourceActivationError::BeforeImageUnreadable {
             name: identity.name.clone(),
             include: None,

@@ -21,7 +21,7 @@ use super::{
     client::{SapClient, SapClientError},
     find_attribute_value, find_child_text, find_children, find_non_empty_attribute,
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 const VERSIONS_RELATION: &str = "/relations/versions";
 const REQUEST_RELATION: &str = "/relations/transport/request";
@@ -61,39 +61,21 @@ pub enum VersionsError {
     },
 }
 
-impl ReportableError for VersionsError {
-    fn code(&self) -> &'static str {
+impl Reports for VersionsError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => error.code(),
-            Self::Parse(_) => "versions_response_invalid",
-            Self::NoVersionList(_) => "versions_not_available",
-            Self::ContentNotServed(_) => "version_content_not_served",
-            Self::NoSuchVersion { .. } => "version_not_found",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(match self {
-            Self::Sap(error) => Some(error),
-            _ => None,
-        })
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::Sap(error) => error.hint(),
-            Self::Parse(_) => Some("SAP's version list was not a valid Atom feed.".to_owned()),
-            Self::NoVersionList(_) => Some(
-                "This kind of object keeps no version history in ADT; for a class, check --include."
-                    .to_owned(),
-            ),
-            Self::ContentNotServed(_) => Some(
-                "Only the active version can be read, with `fractal object xml`.".to_owned(),
-            ),
-            Self::NoSuchVersion { available, .. } => Some(format!(
-                "It has {}. `active` and `inactive` also work.",
-                available.join(", ")
-            )),
+            Self::Sap(error) => error.report(),
+            Self::Parse(_) => Report::new("versions_response_invalid")
+                .with_hint("SAP's version list was not a valid Atom feed."),
+            Self::NoVersionList(_) => Report::new("versions_not_available")
+                .with_hint("This kind of object keeps no version history in ADT; for a class, check --include."),
+            Self::ContentNotServed(_) => Report::new("version_content_not_served")
+                .with_hint("Only the active version can be read, with `fractal object xml`."),
+            Self::NoSuchVersion { available, .. } => Report::new("version_not_found")
+                .with_hint(format!(
+                    "It has {}. `active` and `inactive` also work.",
+                    available.join(", ")
+                )),
         }
     }
 }

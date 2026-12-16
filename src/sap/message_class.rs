@@ -231,11 +231,9 @@ impl Reports for MessageClassError {
                 .with_hint("Pass --transport. Without one SAP writes the messages and records them in no request."),
             Self::LongTextAtRisk { .. } => Report::new("message_long_text_at_risk")
                 .with_hint("Nothing was written. Edit this message in SE91, where its long text can be kept or rewritten."),
-            // The query and its table are Fractal's, not the caller's.
             Self::LongTextRead { source, .. } => source
                 .report()
-                .with_code("message_long_text_read_failed")
-                .without_command(),
+                .with_code("message_long_text_read_failed"),
             Self::LongTextIncomplete { .. } => Report::new("message_long_text_read_failed")
                 .with_hint("Nothing was written. Retry; if it persists, name fewer messages."),
             Self::Write {
@@ -677,54 +675,21 @@ pub enum MessageUndoError {
     Journal(#[from] JournalError),
 }
 
-impl ReportableError for MessageUndoError {
-    fn code(&self) -> &'static str {
+impl Reports for MessageUndoError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::NotAMessageWrite { .. } => "undo_not_a_message_write",
-            Self::Unresolved { .. } => "undo_entry_unresolved",
-            Self::AlreadyUndone { .. } => "undo_already_undone",
-            Self::Moved { .. } => "undo_messages_changed_since",
-            Self::DeletionLosesLongText { .. } => "message_long_text_at_risk",
-            Self::Class(error) => error.code(),
-            Self::Journal(error) => error.code(),
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::Class(error) => error.status(),
-            Self::Journal(error) => error.status(),
-            _ => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::NotAMessageWrite { .. } => {
-                "`fractal journal show` prints what the entry records.".to_owned()
-            }
-            Self::Unresolved { .. } => {
-                "Only a write recorded as having succeeded can be reversed. `fractal message list` shows what the class holds."
-                    .to_owned()
-            }
-            Self::AlreadyUndone { .. } => "The messages are already back the way they were.".to_owned(),
-            Self::Moved { .. } => {
-                "Nothing was written. Undoing now would discard the later change. Read the class with `fractal message list`; pass --force to put back what the entry recorded anyway."
-                    .to_owned()
-            }
-            Self::DeletionLosesLongText { .. } => {
-                "Nothing was written. Delete the message in SE91, where its long text can be kept or moved."
-                    .to_owned()
-            }
-            Self::Class(error) => return error.hint(),
-            Self::Journal(error) => return error.hint(),
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::Class(error) => error.suggested_command(),
-            _ => None,
+            Self::NotAMessageWrite { .. } => Report::new("undo_not_a_message_write")
+                .with_hint("`fractal journal show` prints what the entry records."),
+            Self::Unresolved { .. } => Report::new("undo_entry_unresolved")
+                .with_hint("Only a write recorded as having succeeded can be reversed. `fractal message list` shows what the class holds."),
+            Self::AlreadyUndone { .. } => Report::new("undo_already_undone")
+                .with_hint("The messages are already back the way they were."),
+            Self::Moved { .. } => Report::new("undo_messages_changed_since")
+                .with_hint("Nothing was written. Undoing now would discard the later change. Read the class with `fractal message list`; pass --force to put back what the entry recorded anyway."),
+            Self::DeletionLosesLongText { .. } => Report::new("message_long_text_at_risk")
+                .with_hint("Nothing was written. Delete the message in SE91, where its long text can be kept or moved."),
+            Self::Class(error) => error.report(),
+            Self::Journal(error) => error.report(),
         }
     }
 }

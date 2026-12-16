@@ -8,7 +8,7 @@ use super::{
     non_empty_attribute,
     repository_kind::{AdtObjectType, RepositoryKind},
 };
-use crate::reportable_error::ReportableError;
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 #[derive(Debug, Error)]
 pub enum PackageError {
@@ -20,37 +20,16 @@ pub enum PackageError {
     NotFound(String),
 }
 
-impl ReportableError for PackageError {
-    fn code(&self) -> &'static str {
+impl Reports for PackageError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => error.code(),
-            Self::Parse(_) => "package_response_parse_error",
-            Self::NotFound(_) => "package_not_found",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::Sap(error) => error.status(),
-            Self::Parse(_) | Self::NotFound(_) => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::Sap(error) => error.hint(),
-            Self::Parse(_) => Some(
-                "The SAP package response did not match the expected nodestructure format."
-                    .to_owned(),
+            Self::Sap(error) => error.report(),
+            Self::Parse(_) => Report::new("package_response_parse_error").with_hint(
+                "The SAP package response did not match the expected nodestructure format.",
             ),
-            Self::NotFound(_) => Some("Check the package name.".to_owned()),
-        }
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::Sap(error) => error.suggested_command(),
-            Self::Parse(_) | Self::NotFound(_) => None,
+            Self::NotFound(_) => {
+                Report::new("package_not_found").with_hint("Check the package name.")
+            }
         }
     }
 }

@@ -47,7 +47,7 @@ use super::{
     find_attribute_value, find_children,
     repository_kind::RepositoryKind,
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 const TESTRUNS_PATH: &str = "/sap/bc/adt/abapunit/testruns";
 const RUN_CONFIGURATION: &str = "application/vnd.sap.adt.abapunit.testruns.config.v4+xml";
@@ -294,48 +294,34 @@ pub enum UnitTestError {
     ResultInvalid(String),
 }
 
-impl ReportableError for UnitTestError {
-    fn code(&self) -> &'static str {
+impl Reports for UnitTestError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::InvalidTarget(_) => "unit_test_invalid_target",
-            Self::TargetNotFound { .. } => "unit_test_target_not_found",
-            Self::TargetUnreadable { .. } => "unit_test_target_unreadable",
-            Self::SelectionUnknown { .. } => "unit_test_selection_unknown",
-            Self::StructureUnreadable { .. } => "unit_test_structure_unreadable",
-            Self::Request(_) => "unit_test_request_failed",
-            Self::ResultInvalid(_) => "unit_test_result_invalid",
+            Self::InvalidTarget(_) => {
+                Report::new("unit_test_invalid_target").with_hint("No tests were run.")
+            }
+            Self::TargetNotFound { .. } => Report::new("unit_test_target_not_found")
+                .with_hint("No tests were run. SAP answers a missing object exactly like one without tests, so this is checked first; check the name."),
+            Self::TargetUnreadable { source, .. } => source
+                .report()
+                .with_code("unit_test_target_unreadable")
+                .with_hint("No tests were run."),
+            Self::SelectionUnknown { .. } => Report::new("unit_test_selection_unknown")
+                .with_hint("No tests were run. Name a test class and methods from the list."),
+            Self::StructureUnreadable { .. } => {
+                Report::new("unit_test_structure_unreadable").with_hint("No tests were run.")
+            }
+            // Most likely a long run, not a broken connection.
+            Self::Request(source @ SapClientError::Network { .. }) => source
+                .report()
+                .with_code("unit_test_request_failed")
+                .with_hint("The tests may still be running in SAP. A large class can take minutes: raise --timeout, or run one test class at a time with --test-class.")
+                .without_command(),
+            Self::Request(source) => source.report().with_code("unit_test_request_failed"),
+            Self::ResultInvalid(_) => Report::new("unit_test_result_invalid").with_hint(
+                "The tests ran, but their result could not be read, so this is not a pass.",
+            ),
         }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::TargetUnreadable { source, .. } | Self::Request(source) => {
-                sap_http_status(Some(source))
-            }
-            _ => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::InvalidTarget(_) => "No tests were run.".to_owned(),
-            Self::TargetNotFound { .. } => {
-                "No tests were run. SAP answers a missing object exactly like one without tests, so this is checked first; check the name.".to_owned()
-            }
-            Self::TargetUnreadable { .. } | Self::StructureUnreadable { .. } => {
-                "No tests were run.".to_owned()
-            }
-            Self::SelectionUnknown { .. } => {
-                "No tests were run. Name a test class and methods from the list.".to_owned()
-            }
-            Self::Request(SapClientError::Network { .. }) => {
-                "The tests may still be running in SAP. A large class can take minutes: raise --timeout, or run one test class at a time with --test-class.".to_owned()
-            }
-            Self::Request(source) => return source.hint(),
-            Self::ResultInvalid(_) => {
-                "The tests ran, but their result could not be read, so this is not a pass.".to_owned()
-            }
-        })
     }
 }
 
@@ -947,6 +933,16 @@ fn cap(summary: &mut UnitRunSummary) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_that_times_out_is_not_called_a_broken_connection() {
+        let error = UnitTestError::Request(SapClientError::Network {
+            url: "https://sap.example".to_owned(),
+            message: "timed out".to_owned(),
+        });
+        assert!(error.hint().unwrap().contains("--timeout"));
+        assert_eq!(error.suggested_command(), None);
+    }
 
     #[test]
     fn a_target_type_is_read_in_either_spelling() {

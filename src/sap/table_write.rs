@@ -22,7 +22,7 @@ use crate::journal::JournalError;
 use crate::journal::entry::{FieldChange as JournalFieldChange, RowOperation, RowWrite, TableRef};
 use crate::journal::recorder::Journal;
 use crate::pattern::glob_matches;
-use crate::reportable_error::ReportableError;
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::suggested_command;
 
 /// The envelope a generated class prints. Its absence means the run failed:
@@ -198,66 +198,42 @@ pub enum TableWriteError {
     ExecutorCrossed { table: String },
 }
 
-impl ReportableError for TableWriteError {
-    fn code(&self) -> &'static str {
+impl Reports for TableWriteError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::NotCustomerTable { .. } => "table_write_not_customer_table",
-            Self::TransportRequired { .. } => "table_write_transport_required",
-            Self::NoTaskForUser { .. } => "table_write_no_task",
-            Self::UnknownField { .. } => "table_write_unknown_field",
-            Self::KeyFieldNotSettable { .. } => "table_write_key_not_settable",
-            Self::IncompleteKey { .. } => "table_write_key_incomplete",
-            Self::DuplicateField { .. } => "table_write_duplicate_field",
-            Self::NothingToChange => "table_write_nothing_to_change",
-            Self::UnusableValue { .. } => "table_write_value_unusable",
-            Self::RowNotFound { .. } => "table_write_row_not_found",
-            Self::RowExists { .. } => "table_write_row_exists",
-            Self::NoEnvelope { .. } => "table_write_no_envelope",
-            Self::ExecutorCrossed { .. } => "table_write_executor_crossed",
+            Self::NotCustomerTable { .. } => Report::new("table_write_not_customer_table")
+                .with_hint("Only tables in a configured customer namespace can be written."),
+            Self::TransportRequired { .. } => Report::new("table_write_transport_required")
+                .with_hint("Pass --transport. A customizing change with no transport entry stays in this \
+                 client and never reaches QA or production."),
+            Self::NoTaskForUser { .. } => Report::new("table_write_no_task")
+                .with_hint("The entry goes in a task, not the request itself. Create one, or name a request \
+                 you own a modifiable task in."),
+            Self::UnknownField { table, .. } => Report::new("table_write_unknown_field")
+                .with_hint(format!("`fractal table metadata {table}` lists the fields and keys.")),
+            Self::KeyFieldNotSettable { .. } => Report::new("table_write_key_not_settable")
+                .with_hint("Changing a key means deleting the row and inserting another."),
+            Self::IncompleteKey { .. } => Report::new("table_write_key_incomplete")
+                .with_hint("A write addresses exactly one row, so every key field is required."),
+            Self::DuplicateField { .. } => Report::new("table_write_duplicate_field")
+                .with_hint("Give each field once."),
+            Self::NothingToChange => Report::new("table_write_nothing_to_change")
+                .with_hint("Pass --set FIELD=VALUE."),
+            Self::UnusableValue { .. } => Report::new("table_write_value_unusable")
+                .with_hint("Control characters cannot be represented in an ABAP literal."),
+            Self::RowNotFound { table, .. } => Report::new("table_write_row_not_found")
+                .with_hint(format!("`fractal table metadata {table}` lists the fields and keys.")),
+            Self::RowExists { table, .. } => Report::new("table_write_row_exists")
+                .with_hint(format!("Change it with `fractal table set {table}`, or delete it first.")),
+            Self::NoEnvelope { .. } => Report::new("table_write_no_envelope")
+                .with_hint("The class ran but printed no result. Its output is in `output`."),
+            Self::ExecutorCrossed { table, .. } => Report::new("table_write_executor_crossed")
+                .with_hint(format!(
+                    "Another Fractal for this SAP user, on another machine or installation, wrote the \
+                     executor at the same moment. This write may or may not have landed: read the row \
+                     with `fractal table data {table}` before retrying."
+                )),
         }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::NotCustomerTable { .. } => {
-                "Only tables in a configured customer namespace can be written.".to_owned()
-            }
-            Self::TransportRequired { .. } => {
-                "Pass --transport. A customizing change with no transport entry stays in this \
-                 client and never reaches QA or production."
-                    .to_owned()
-            }
-            Self::NoTaskForUser { .. } => {
-                "The entry goes in a task, not the request itself. Create one, or name a request \
-                 you own a modifiable task in."
-                    .to_owned()
-            }
-            Self::UnknownField { table, .. } | Self::RowNotFound { table, .. } => {
-                format!("`fractal table metadata {table}` lists the fields and keys.")
-            }
-            Self::RowExists { table, .. } => {
-                format!("Change it with `fractal table set {table}`, or delete it first.")
-            }
-            Self::KeyFieldNotSettable { .. } => {
-                "Changing a key means deleting the row and inserting another.".to_owned()
-            }
-            Self::IncompleteKey { .. } => {
-                "A write addresses exactly one row, so every key field is required.".to_owned()
-            }
-            Self::DuplicateField { .. } => "Give each field once.".to_owned(),
-            Self::NothingToChange => "Pass --set FIELD=VALUE.".to_owned(),
-            Self::UnusableValue { .. } => {
-                "Control characters cannot be represented in an ABAP literal.".to_owned()
-            }
-            Self::NoEnvelope { .. } => {
-                "The class ran but printed no result. Its output is in `output`.".to_owned()
-            }
-            Self::ExecutorCrossed { table } => format!(
-                "Another Fractal for this SAP user, on another machine or installation, wrote the \
-                 executor at the same moment. This write may or may not have landed: read the row \
-                 with `fractal table data {table}` before retrying."
-            ),
-        })
     }
 }
 
@@ -1166,85 +1142,46 @@ fn describe_refusal(status: &str, detail: &str) -> String {
     }
 }
 
-impl ReportableError for NotWritten {
-    fn code(&self) -> &'static str {
-        match self.status.as_str() {
-            "locked_by_another" => "table_write_row_locked",
-            "conflict" => "table_write_conflict",
-            "row_not_found" => "table_write_row_not_found",
-            "row_exists" => "table_write_row_exists",
-            "transport_refused" => "table_write_transport_refused",
-            "transport_key_too_long" => "table_write_transport_key_too_long",
-            "transport_key_not_character" => "table_write_transport_key_not_character",
-            "exception" => "table_write_exception",
-            _ => "table_write_not_applied",
-        }
-    }
+const ROW_CHANGED: &str =
+    "Nothing was written. The row changed after it was read; read it again and retry.";
+const GENERIC_KEY: &str = "Nothing was written. SAP itself would record a generic key here, which transports every row matching it; maintain this row another way if that is what you want.";
 
-    fn hint(&self) -> Option<String> {
-        Some(match self.status.as_str() {
-            "locked_by_another" => {
-                "Nothing was written. Retry once the other session is done with the row.".to_owned()
-            }
-            "conflict" | "row_not_found" | "row_exists" => {
-                "Nothing was written. The row changed after it was read; read it again and retry.".to_owned()
-            }
+impl Reports for NotWritten {
+    fn to_report(&self) -> Report {
+        let (code, hint) = match self.status.as_str() {
+            "locked_by_another" => (
+                "table_write_row_locked",
+                "Nothing was written. Retry once the other session is done with the row.",
+            ),
+            "conflict" => ("table_write_conflict", ROW_CHANGED),
+            "row_not_found" => ("table_write_row_not_found", ROW_CHANGED),
+            "row_exists" => ("table_write_row_exists", ROW_CHANGED),
             "transport_refused" => {
-                "Nothing was written. Check that the task is modifiable and yours, or pass another request with --transport.".to_owned()
+                return Report::new("table_write_transport_refused")
+                    .with_hint("Nothing was written. Check that the task is modifiable and yours, or pass another request with --transport.")
+                    .with_command(suggested_command::transport_list());
             }
-            "transport_key_too_long" | "transport_key_not_character" => {
-                "Nothing was written. SAP itself would record a generic key here, which transports every row matching it; maintain this row another way if that is what you want.".to_owned()
+            "transport_key_too_long" => ("table_write_transport_key_too_long", GENERIC_KEY),
+            "transport_key_not_character" => {
+                ("table_write_transport_key_not_character", GENERIC_KEY)
             }
-            _ => "Nothing was written.".to_owned(),
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        (self.status == "transport_refused").then(suggested_command::transport_list)
+            "exception" => ("table_write_exception", "Nothing was written."),
+            _ => ("table_write_not_applied", "Nothing was written."),
+        };
+        Report::new(code).with_hint(hint)
     }
 }
 
-impl ReportableError for TableWriteRunError {
-    fn code(&self) -> &'static str {
+impl Reports for TableWriteRunError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Rejected(error) => error.code(),
-            Self::Read { .. } => "table_write_read_failed",
-            Self::Transport { source, .. } => source.code(),
-            Self::Exec(error) => error.code(),
-            Self::ExecutorLock(error) => error.code(),
-            Self::Journal(error) => error.code(),
-            Self::NotWritten(error) => error.code(),
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::Rejected(error) => error.status(),
-            Self::Read { source, .. } => source.status(),
-            Self::Transport { source, .. } => source.status(),
-            Self::Exec(error) => error.status(),
-            Self::ExecutorLock(error) => error.status(),
-            Self::Journal(error) => error.status(),
-            Self::NotWritten(_) => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::Rejected(error) => error.hint(),
-            Self::Read { source, .. } => source.hint(),
-            Self::Transport { source, .. } => source.hint(),
-            Self::Exec(error) => error.hint(),
-            Self::ExecutorLock(error) => error.hint(),
-            Self::Journal(error) => error.hint(),
-            Self::NotWritten(error) => error.hint(),
-        }
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::NotWritten(error) => error.suggested_command(),
-            _ => None,
+            Self::Rejected(error) => error.report(),
+            Self::Read { source, .. } => source.report().with_code("table_write_read_failed"),
+            Self::Transport { source, .. } => source.report(),
+            Self::Exec(error) => error.report(),
+            Self::ExecutorLock(error) => error.report(),
+            Self::Journal(error) => error.report(),
+            Self::NotWritten(error) => error.report(),
         }
     }
 }

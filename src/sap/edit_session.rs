@@ -52,17 +52,6 @@ pub enum AdtEditSessionError {
 }
 
 impl AdtEditSessionError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
-        match self {
-            Self::LockFailed { source, .. }
-            | Self::SourceWriteFailed { source, .. }
-            | Self::IncludeCreateFailed { source, .. }
-            | Self::UnlockFailed(source) => Some(source),
-            Self::LockHandleMissing { .. } => None,
-        }
-    }
-
     /// Whether SAP may hold a lock this client has no handle for: the lock
     /// request never got its answer, or the answer named no handle.
     const fn lock_may_be_held(&self) -> bool {

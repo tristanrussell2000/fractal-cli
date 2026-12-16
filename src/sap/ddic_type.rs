@@ -21,7 +21,7 @@ use super::{
     metadata_document::declared_version,
     metadata_object::MetadataAdtObjectType,
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::suggested_command;
 
 /// What a data element's `typeKind` says it is typed by.
@@ -169,62 +169,21 @@ pub enum DdicTypeError {
     },
 }
 
-impl DdicTypeError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for DdicTypeError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-impl ReportableError for DdicTypeError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Sap(error) => error.code(),
-            Self::Parse(error) => error.code(),
-            Self::InvalidName(_) => "invalid_object_name",
-            Self::NotFound(_) => "ddic_type_not_found",
-            Self::UnsupportedType(_) => "unsupported_ddic_type",
-            Self::DomainMissing { .. } => "ddic_domain_missing",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Sap(error) => error.hint()?,
-            Self::Parse(error) => error.hint()?,
-            Self::InvalidName(_) => {
-                "Use a DDIC name containing letters, digits, or underscores, optionally in the form /NAMESPACE/NAME."
-                    .to_owned()
-            }
-            Self::NotFound(_) => {
-                "This command inspects data elements and domains. Search for the name to see what it actually is, or pass --type to skip detection."
-                    .to_owned()
-            }
-            Self::UnsupportedType(_) => {
-                "Pass --type DTEL for a data element or --type DOMA for a domain.".to_owned()
-            }
-            Self::DomainMissing { .. } => {
-                "The data element itself was read. Re-run with --no-resolve to see it without its domain, then check why the domain is missing."
-                    .to_owned()
-            }
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::NotFound(name) => Some(suggested_command::object_search("DTEL", name)),
-            Self::DomainMissing { domain, .. } => {
-                Some(suggested_command::object_search("DOMA", domain))
-            }
-            Self::Sap(error) => error.suggested_command(),
-            Self::Parse(_) | Self::InvalidName(_) | Self::UnsupportedType(_) => None,
+            Self::Sap(error) => error.report(),
+            Self::Parse(error) => error.report(),
+            Self::InvalidName(_) => Report::new("invalid_object_name")
+                .with_hint("Use a DDIC name containing letters, digits, or underscores, optionally in the form /NAMESPACE/NAME."),
+            Self::NotFound(name) => Report::new("ddic_type_not_found")
+                .with_hint("This command inspects data elements and domains. Search for the name to see what it actually is, or pass --type to skip detection.")
+                .with_command(suggested_command::object_search("DTEL", name)),
+            Self::UnsupportedType(_) => Report::new("unsupported_ddic_type")
+                .with_hint("Pass --type DTEL for a data element or --type DOMA for a domain."),
+            Self::DomainMissing { domain, .. } => Report::new("ddic_domain_missing")
+                .with_hint("The data element itself was read. Re-run with --no-resolve to see it without its domain, then check why the domain is missing.")
+                .with_command(suggested_command::object_search("DOMA", domain)),
         }
     }
 }

@@ -17,7 +17,7 @@ use super::{
     find_attribute_value, find_non_empty_attribute,
     metadata_document::declared_version,
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 const ACTIVE: &str = "active";
 
@@ -60,54 +60,26 @@ pub enum StagedWorkError {
     },
 }
 
-impl StagedWorkError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for StagedWorkError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-impl ReportableError for StagedWorkError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Sap(error) => error.code(),
-            Self::Parse(error) => error.code(),
-            Self::StagedByAnother { .. } => "edit_staged_by_another_user",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Sap(error) => error.hint()?,
-            Self::Parse(error) => error.hint()?,
-            Self::StagedByAnother { author, .. } => format!(
-                "The inactive version holds {author}'s work, and a write replaces it whole. Read that version, fold your change into it, and pass its SHA-256 as --expected-sha256; or --force to overwrite it deliberately."
-            ),
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
+            Self::Sap(error) => error.report(),
+            Self::Parse(error) => error.report(),
             Self::StagedByAnother {
                 object_type,
                 name,
                 include,
-                ..
-            } => Some(read_command(
-                object_type,
-                name,
-                *include,
-                AdtVersion::Inactive,
-            )),
-            Self::Sap(error) => error.suggested_command(),
-            Self::Parse(_) => None,
+                author,
+            } => Report::new("edit_staged_by_another_user")
+                .with_hint(format!(
+                    "The inactive version holds {author}'s work, and a write replaces it whole. Read that version, fold your change into it, and pass its SHA-256 as --expected-sha256; or --force to overwrite it deliberately."
+                ))
+                .with_command(read_command(
+                    object_type,
+                    name,
+                    *include,
+                    AdtVersion::Inactive,
+                )),
         }
     }
 }

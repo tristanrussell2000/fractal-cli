@@ -4,7 +4,7 @@
 //! the check and its stable codes are defined once and wrapped by each
 //! operation's error rather than restated per module.
 
-use crate::reportable_error::ReportableError;
+use crate::reportable_error::{Report, Reports};
 use thiserror::Error;
 
 pub(super) const ADT_ROOT: &str = "/sap/bc/adt/";
@@ -19,24 +19,15 @@ pub enum AdtObjectUriError {
     DoubledSourceSuffix(String),
 }
 
-impl ReportableError for AdtObjectUriError {
-    fn code(&self) -> &'static str {
+impl Reports for AdtObjectUriError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::NotAnAdtUri(_) => "invalid_adt_uri",
-            Self::DoubledSourceSuffix(_) => "doubled_source_suffix",
+            Self::NotAnAdtUri(_) => Report::new("invalid_adt_uri").with_hint(
+                "Use an object URI under /sap/bc/adt/. Discover it with `fractal object search`.",
+            ),
+            Self::DoubledSourceSuffix(_) => Report::new("doubled_source_suffix")
+                .with_hint("Pass the object URI without /source/main; Fractal appends it."),
         }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::NotAnAdtUri(_) => {
-                "Use an object URI under /sap/bc/adt/. Discover it with `fractal object search`."
-                    .to_owned()
-            }
-            Self::DoubledSourceSuffix(_) => {
-                "Pass the object URI without /source/main; Fractal appends it.".to_owned()
-            }
-        })
     }
 }
 
@@ -71,6 +62,7 @@ pub fn validate_source_object_uri(uri: &str) -> Result<(), AdtObjectUriError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reportable_error::ReportableError;
 
     #[test]
     fn rejects_uris_outside_the_adt_namespace() {

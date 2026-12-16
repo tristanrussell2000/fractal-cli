@@ -28,7 +28,7 @@ use super::{
     metadata_object::MetadataObjectWriteError,
 };
 use crate::{
-    reportable_error::{ReportableError, sap_http_status},
+    reportable_error::{Report, ReportableError, Reports},
     suggested_command,
 };
 
@@ -104,98 +104,58 @@ pub enum AdtObjectCreationError {
     },
 }
 
-impl ReportableError for AdtObjectCreationError {
-    fn code(&self) -> &'static str {
+impl Reports for AdtObjectCreationError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Validation(error) => error.code(),
-            Self::PackageNotAllowed(error) => error.code(),
-            Self::InvalidPackage(_) => "invalid_package_name",
-            Self::BlankDescription => "blank_object_description",
-            Self::UnusableMediaType(_) => "unusable_media_type",
-            Self::MissingBindingDetails => "missing_binding_details",
-            Self::UnexpectedBindingDetails => "unexpected_binding_details",
-            Self::CreateRequest { .. } => "edit_create_request_failed",
-            Self::AlreadyExists { .. } => "edit_create_object_exists",
-            Self::Verification { .. } => "edit_create_verification_failed",
-            Self::DescriptionNotStored { .. } => "edit_create_description_not_stored",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(match self {
-            Self::CreateRequest { source, .. }
-            | Self::AlreadyExists { source, .. }
-            | Self::Verification { source, .. } => Some(source),
-            Self::DescriptionNotStored { source, .. } => return source.status(),
-            _ => None,
-        })
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Validation(error) => return error.hint(),
-            Self::PackageNotAllowed(error) => return error.hint(),
-            Self::InvalidPackage(_) => {
-                "Use an existing package name containing letters, digits, underscore, or slash, or $TMP for local objects."
-                    .to_owned()
-            }
-            Self::BlankDescription => {
-                "Pass --description with a short summary; SAP stores it as the object's text."
-                    .to_owned()
-            }
-            Self::UnusableMediaType(_) => {
-                "This is a defect in Fractal's object-type table, not something SAP reported."
-                    .to_owned()
-            }
-            Self::MissingBindingDetails => {
-                "Pass --service-definition and --binding-type. A binding exists to expose one service definition over one protocol, and SAP refuses to create it without both."
-                    .to_owned()
-            }
-            Self::UnexpectedBindingDetails => {
-                "Drop --service-definition and --binding-type, or create a SRVB instead; no other object type has them."
-                    .to_owned()
-            }
-            Self::CreateRequest { source, .. } => format!(
-                "The object was not created. If it already exists, use `fractal edit set` instead. {}",
-                source.hint().unwrap_or_default()
+            Self::Validation(error) => error.report(),
+            Self::PackageNotAllowed(error) => error.report(),
+            Self::InvalidPackage(_) => Report::new("invalid_package_name")
+                .with_hint("Use an existing package name containing letters, digits, underscore, or slash, or $TMP for local objects."),
+            Self::BlankDescription => Report::new("blank_object_description").with_hint(
+                "Pass --description with a short summary; SAP stores it as the object's text.",
             ),
-            // Deliberately no "retry" advice: the name is taken, and it will
-            // still be taken next time.
-            Self::AlreadyExists { .. } => {
-                "The name is already in use, so creating it again cannot succeed. Use `fractal edit set` to change the existing object, or `fractal delete` to remove it first."
-                    .to_owned()
-            }
-            Self::Verification { identity, .. } => format!(
-                "SAP reported success but the object could not be read back; inspect it before retrying, because a second create would fail if the first one landed. Run `{}`.",
-                suggested_command::object_xml(&identity.object_uri)
+            Self::UnusableMediaType(_) => Report::new("unusable_media_type").with_hint(
+                "This is a defect in Fractal's object-type table, not something SAP reported.",
             ),
-            Self::DescriptionNotStored { source, .. } => format!(
-                "The object exists, so do not create it again. Read it with `object xml`, add adtcore:description=\"...\" to the root element, and write it with `fractal edit set-xml`. {}",
-                source.hint().unwrap_or_default()
-            ),
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::PackageNotAllowed(error) => error.suggested_command(),
+            Self::MissingBindingDetails => Report::new("missing_binding_details")
+                .with_hint("Pass --service-definition and --binding-type. A binding exists to expose one service definition over one protocol, and SAP refuses to create it without both."),
+            Self::UnexpectedBindingDetails => Report::new("unexpected_binding_details")
+                .with_hint("Drop --service-definition and --binding-type, or create a SRVB instead; no other object type has them."),
             // A create that failed may mean the object already exists.
-            Self::CreateRequest { identity, .. } => Some(suggested_command::object_search(
-                identity.object_type.as_str(),
-                &identity.name,
-            )),
-            // It definitely exists, so point at the object itself rather than
-            // at a search for it.
-            Self::AlreadyExists { identity, .. } => Some(suggested_command::edit_read(
-                identity.object_type.as_str(),
-                &identity.name,
-                None,
-                "active",
-            )),
-            Self::Verification { identity, .. } | Self::DescriptionNotStored { identity, .. } => {
-                Some(suggested_command::object_xml(&identity.object_uri))
+            Self::CreateRequest { identity, source } => source
+                .report()
+                .with_code("edit_create_request_failed")
+                .led_by("The object was not created. If it already exists, use `fractal edit set` instead.")
+                .with_command(suggested_command::object_search(
+                    identity.object_type.as_str(),
+                    &identity.name,
+                )),
+            // Deliberately no "retry" advice: the name is taken, and it will
+            // still be taken next time. It definitely exists, so point at the
+            // object itself rather than at a search for it.
+            Self::AlreadyExists { identity, source } => source
+                .report()
+                .with_code("edit_create_object_exists")
+                .with_hint("The name is already in use, so creating it again cannot succeed. Use `fractal edit set` to change the existing object, or `fractal delete` to remove it first.")
+                .with_command(suggested_command::edit_read(
+                    identity.object_type.as_str(),
+                    &identity.name,
+                    None,
+                    "active",
+                )),
+            Self::Verification { identity, source } => {
+                let read = suggested_command::object_xml(&identity.object_uri);
+                source
+                    .report()
+                    .with_code("edit_create_verification_failed")
+                    .with_hint(format!("SAP reported success but the object could not be read back; inspect it before retrying, because a second create would fail if the first one landed. Run `{read}`."))
+                    .with_command(read)
             }
-            _ => None,
+            Self::DescriptionNotStored { identity, source } => source
+                .report()
+                .with_code("edit_create_description_not_stored")
+                .led_by("The object exists, so do not create it again. Read it with `object xml`, add adtcore:description=\"...\" to the root element, and write it with `fractal edit set-xml`.")
+                .with_command(suggested_command::object_xml(&identity.object_uri)),
         }
     }
 }

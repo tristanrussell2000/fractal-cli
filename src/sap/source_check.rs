@@ -13,7 +13,7 @@ use super::{
     find_attribute_value,
     worklist::probe_inactive_adt_source,
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 const CHECKRUNS_PATH: &str = "/sap/bc/adt/checkruns";
 
@@ -89,53 +89,26 @@ pub enum AdtSourceCheckError {
     },
 }
 
-impl AdtSourceCheckError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for AdtSourceCheckError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap { source, .. } => Some(source),
-            Self::InvalidObject(_) | Self::Parse { .. } => None,
-        }
-    }
-}
-
-impl ReportableError for AdtSourceCheckError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::InvalidObject(error) => error.code(),
-            Self::Sap { .. } => "edit_source_check_failed",
-            Self::Parse { .. } => "edit_source_check_response_invalid",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::InvalidObject(error) => error.hint()?,
-            Self::Sap { source, .. } => source.hint()?,
-            Self::Parse { .. } => {
-                "The SAP checkrun response did not match the expected ADT check-message XML."
-                    .to_owned()
-            }
-        })
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    ///
-    /// When the check itself cannot run, reading the version that was being
-    /// checked is the remaining way to inspect the source.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
+            Self::InvalidObject(error) => error.report(),
             Self::Sap {
+                identity,
+                source,
+                version,
+                ..
+            } => source
+                .report()
+                .with_code("edit_source_check_failed")
+                .with_command(identity.read_command(*version)),
+            Self::Parse {
                 identity, version, ..
-            }
-            | Self::Parse {
-                identity, version, ..
-            } => Some(identity.read_command(*version)),
-            Self::InvalidObject(_) => None,
+            } => Report::new("edit_source_check_response_invalid")
+                .with_hint(
+                    "The SAP checkrun response did not match the expected ADT check-message XML.",
+                )
+                .with_command(identity.read_command(*version)),
         }
     }
 }

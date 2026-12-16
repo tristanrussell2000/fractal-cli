@@ -178,7 +178,7 @@ async fn preserves_sap_errors_from_the_source_request() {
         Some("fractal object search ZIF_MISSING --kind INTF")
     );
     assert_eq!(error.code(), "not_found");
-    assert!(error.sap_error().is_some());
+    assert_eq!(error.status(), Some(404));
     server.verify().await;
 }
 

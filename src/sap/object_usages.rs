@@ -10,7 +10,7 @@ use super::{
     find_child, non_empty_attribute,
     repository_kind::AdtObjectType,
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 const USAGES_PATH: &str = "/sap/bc/adt/repository/informationsystem/usageReferences";
 const USAGES_CONTENT_TYPE: &str =
@@ -27,42 +27,12 @@ pub enum ObjectUsagesError {
     Parse(#[from] AdtResponseParseError),
 }
 
-impl ObjectUsagesError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for ObjectUsagesError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-impl ReportableError for ObjectUsagesError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Sap(error) => error.code(),
-            Self::Uri(error) => error.code(),
-            Self::Parse(error) => error.code(),
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Sap(error) => error.hint()?,
-            Self::Uri(error) => error.hint()?,
-            Self::Parse(error) => error.hint()?,
-        })
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::Sap(error) => error.suggested_command(),
-            Self::Uri(_) | Self::Parse(_) => None,
+            Self::Sap(error) => error.report(),
+            Self::Uri(error) => error.report(),
+            Self::Parse(error) => error.report(),
         }
     }
 }

@@ -36,7 +36,7 @@ use super::{
     metadata_document::declared_version,
     table::{QueryOptions, run_query},
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::suggested_command;
 
 const STRUCTURE_COLLECTION: &str = "/sap/bc/adt/ddic/structures";
@@ -80,15 +80,6 @@ pub enum DdicStructureError {
 }
 
 impl DdicStructureError {
-    #[must_use]
-    pub fn sap_error(&self) -> Option<&SapClientError> {
-        match self {
-            Self::Sap(error) => Some(error),
-            Self::Fields(DdicFieldsError::Query(error)) => error.sap_error(),
-            _ => None,
-        }
-    }
-
     /// Whether this says the name is not an object of this kind, as opposed to
     /// something going wrong while reading one that is.
     #[must_use]
@@ -98,51 +89,27 @@ impl DdicStructureError {
     }
 }
 
-impl ReportableError for DdicStructureError {
-    fn code(&self) -> &'static str {
+impl Reports for DdicStructureError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => error.code(),
-            Self::Parse(error) => error.code(),
-            Self::Fields(DdicFieldsError::Query(error)) => error.code(),
-            Self::Fields(DdicFieldsError::NoFields { .. }) => "ddic_structure_no_fields",
-            Self::Fields(DdicFieldsError::TooManyFields { .. }) => "ddic_structure_too_many_fields",
-            Self::Fields(DdicFieldsError::Unreadable { .. }) => {
-                "ddic_structure_field_list_unreadable"
-            }
-            Self::InvalidName(_) => "invalid_object_name",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::Sap(error) => error.hint(),
-            Self::Parse(error) => error.hint(),
-            Self::Fields(DdicFieldsError::Query(error)) => error.hint(),
-            Self::Fields(DdicFieldsError::NoFields { .. }) => {
-                Some("Check the name exists and has been activated.".to_owned())
+            Self::Sap(error) => error.report(),
+            Self::Parse(error) => error.report(),
+            Self::Fields(DdicFieldsError::Query(error)) => error.report(),
+            Self::Fields(DdicFieldsError::NoFields { name }) => {
+                Report::new("ddic_structure_no_fields")
+                    .with_hint("Check the name exists and has been activated.")
+                    .with_command(suggested_command::object_search("STRU", name))
             }
             Self::Fields(DdicFieldsError::TooManyFields { .. }) => {
-                Some("This object is too wide for Fractal to describe safely.".to_owned())
+                Report::new("ddic_structure_too_many_fields")
+                    .with_hint("This object is too wide for Fractal to describe safely.")
             }
             Self::Fields(DdicFieldsError::Unreadable { .. }) => {
-                Some("The DD03L read did not return the expected columns.".to_owned())
+                Report::new("ddic_structure_field_list_unreadable")
+                    .with_hint("The DD03L read did not return the expected columns.")
             }
-            Self::InvalidName(_) => {
-                Some("Use a DDIC name: letters, digits, underscore and slash only.".to_owned())
-            }
-        }
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::Fields(DdicFieldsError::NoFields { name }) => {
-                Some(suggested_command::object_search("STRU", name))
-            }
-            _ => None,
+            Self::InvalidName(_) => Report::new("invalid_object_name")
+                .with_hint("Use a DDIC name: letters, digits, underscore and slash only."),
         }
     }
 }

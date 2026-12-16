@@ -35,7 +35,7 @@ use super::{
     repository_kind::RepositoryKind,
     worklist::list_inactive_objects,
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 const CUSTOMIZING_PATH: &str = "/sap/bc/adt/atc/customizing";
 const WORKLISTS_PATH: &str = "/sap/bc/adt/atc/worklists";
@@ -192,44 +192,24 @@ pub enum AtcError {
     NoWorklist,
 }
 
-impl ReportableError for AtcError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Sap(error) => error.code(),
-            Self::Parse(_) => "atc_response_invalid",
-            Self::UnsupportedType(_) => "atc_unsupported_type",
-            Self::InvalidName(_) => "invalid_object_name",
-            Self::TargetNotFound(_) => "atc_target_not_found",
-            Self::NoSystemVariant => "atc_no_system_variant",
-            Self::NoWorklist => "atc_worklist_missing",
-        }
-    }
+const UNEXPECTED_SHAPE: &str = "SAP's ATC answer was not in the expected shape.";
 
-    fn status(&self) -> Option<u16> {
-        sap_http_status(match self {
-            Self::Sap(error) => Some(error),
-            _ => None,
-        })
-    }
-
-    fn hint(&self) -> Option<String> {
+impl Reports for AtcError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => error.hint(),
-            Self::Parse(_) | Self::NoWorklist => {
-                Some("SAP's ATC answer was not in the expected shape.".to_owned())
-            }
-            Self::UnsupportedType(_) => Some(
-                "Use a source type (CLAS, INTF, PROG, DDLS, BDEF, SRVD, DDLX, DCLS, TABL), FUGR or DEVC."
-                    .to_owned(),
-            ),
-            Self::InvalidName(_) => {
-                Some("Use a repository name: letters, digits, underscore and slash.".to_owned())
-            }
-            Self::TargetNotFound(_) => Some(
-                "Check the name; ATC would report a missing object as having no findings."
-                    .to_owned(),
-            ),
-            Self::NoSystemVariant => Some("Name one with --variant.".to_owned()),
+            Self::Sap(error) => error.report(),
+            Self::Parse(_) => Report::new("atc_response_invalid")
+                .with_hint(UNEXPECTED_SHAPE),
+            Self::UnsupportedType(_) => Report::new("atc_unsupported_type")
+                .with_hint("Use a source type (CLAS, INTF, PROG, DDLS, BDEF, SRVD, DDLX, DCLS, TABL), FUGR or DEVC."),
+            Self::InvalidName(_) => Report::new("invalid_object_name")
+                .with_hint("Use a repository name: letters, digits, underscore and slash."),
+            Self::TargetNotFound(_) => Report::new("atc_target_not_found")
+                .with_hint("Check the name; ATC would report a missing object as having no findings."),
+            Self::NoSystemVariant => Report::new("atc_no_system_variant")
+                .with_hint("Name one with --variant."),
+            Self::NoWorklist => Report::new("atc_worklist_missing")
+                .with_hint(UNEXPECTED_SHAPE),
         }
     }
 }

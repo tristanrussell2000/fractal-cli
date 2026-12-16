@@ -12,8 +12,6 @@
 //! advice: the code that knows which operation failed at which stage is the
 //! only code that knows the remedy.
 
-use crate::sap::client::SapClientError;
-
 /// An error that can render itself as Fractal's structured error output.
 ///
 /// `Display` is the message, and `Error` gives the boundary the source chain.
@@ -142,17 +140,5 @@ impl<T: Reports> ReportableError for T {
 
     fn report(&self) -> Report {
         self.to_report()
-    }
-}
-
-/// Extracts the HTTP status from an optional underlying transport failure.
-///
-/// Keeps the `status()` implementation of every SAP-backed error to one line
-/// without putting a `sap_error()` accessor into the public contract.
-#[must_use]
-pub const fn sap_http_status(error: Option<&SapClientError>) -> Option<u16> {
-    match error {
-        Some(SapClientError::Http { status, .. }) => Some(status.as_u16()),
-        _ => None,
     }
 }

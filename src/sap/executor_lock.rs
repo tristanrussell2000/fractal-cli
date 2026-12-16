@@ -13,7 +13,7 @@ use thiserror::Error;
 use super::exec_class::executor_class_name;
 use crate::journal::JournalError;
 use crate::journal::paths::{journal_home, system_key};
-use crate::reportable_error::ReportableError;
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 pub const WAIT_LIMIT: Duration = Duration::from_mins(1);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -32,26 +32,16 @@ pub enum ExecutorLockError {
     Path(#[from] JournalError),
 }
 
-impl ReportableError for ExecutorLockError {
-    fn code(&self) -> &'static str {
+impl Reports for ExecutorLockError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Busy { .. } => "table_write_executor_busy",
-            Self::Io { .. } => "table_write_executor_lock_failed",
-            Self::Path(error) => error.code(),
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::Busy { .. } => Some(
+            Self::Busy { .. } => Report::new("table_write_executor_busy").with_hint(
                 "Nothing was written. Another table write by this SAP user is still running on \
-                 this machine; retry once it finishes."
-                    .to_owned(),
+                 this machine; retry once it finishes.",
             ),
-            Self::Io { .. } => {
-                Some("Check that the directory exists, is writable, and has space.".to_owned())
-            }
-            Self::Path(error) => error.hint(),
+            Self::Io { .. } => Report::new("table_write_executor_lock_failed")
+                .with_hint("Check that the directory exists, is writable, and has space."),
+            Self::Path(error) => error.report(),
         }
     }
 }

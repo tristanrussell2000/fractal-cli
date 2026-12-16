@@ -16,7 +16,10 @@ use super::{
     editable_source::EditableAdtObjectType, metadata_object::MetadataAdtObjectType,
     repository_kind::RepositoryKind,
 };
-use crate::{reportable_error::ReportableError, suggested_command};
+use crate::{
+    reportable_error::{Report, Reports},
+    suggested_command,
+};
 
 /// Which family an object type belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,26 +80,18 @@ impl<'de> Deserialize<'de> for AdtObjectFamily {
 #[error("unsupported object type '{0}'")]
 pub struct UnsupportedObjectTypeError(pub String);
 
-impl ReportableError for UnsupportedObjectTypeError {
-    fn code(&self) -> &'static str {
-        "unsupported_object_type"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "Source-based types: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, DCLS. Metadata types, which have no source: DTEL, DOMA, TTYP, MSAG."
-                .to_owned(),
-        )
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        Some(suggested_command::object_kinds())
+impl Reports for UnsupportedObjectTypeError {
+    fn to_report(&self) -> Report {
+        Report::new("unsupported_object_type")
+            .with_hint("Source-based types: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, DCLS. Metadata types, which have no source: DTEL, DOMA, TTYP, MSAG.")
+            .with_command(suggested_command::object_kinds())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reportable_error::ReportableError;
 
     #[test]
     fn routes_each_type_to_its_own_family() {

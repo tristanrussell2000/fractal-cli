@@ -16,7 +16,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::credentials::PasswordSource;
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, Reports};
 use crate::{config::Profile, suggested_command};
 
 const DISCOVERY_PATH: &str = "/sap/bc/adt/core/discovery";
@@ -131,51 +131,46 @@ impl SapClientError {
     }
 }
 
-impl ReportableError for SapClientError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Build(_) => "client_error",
-            Self::InvalidUrl { .. } => "invalid_url",
-            Self::Network { .. } => "network_error",
-            Self::Http { kind, .. } => kind.code(),
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(Some(self))
-    }
-
-    /// Advice for this failure, with the diagnostic command appended when one
-    /// applies. The command is built by `suggested_command` rather than spelled
-    /// here, so a renamed subcommand cannot leave stale text behind.
-    fn hint(&self) -> Option<String> {
-        let advice = match self {
-            Self::Build(_) => "The local HTTP client could not be initialized.",
-            Self::InvalidUrl { .. } => "Use a complete SAP URL including http:// or https://.",
-            Self::Network { .. } => {
-                "Check the VPN, hostname, port, and whether the SAP service is reachable."
-            }
-            Self::Http { kind, .. } => kind.hint(),
+impl Reports for SapClientError {
+    fn to_report(&self) -> Report {
+        let (report, advice) = match self {
+            Self::Build(_) => (
+                Report::new("client_error"),
+                "The local HTTP client could not be initialized.",
+            ),
+            Self::InvalidUrl { .. } => (
+                Report::new("invalid_url"),
+                "Use a complete SAP URL including http:// or https://.",
+            ),
+            Self::Network { .. } => (
+                Report::new("network_error"),
+                "Check the VPN, hostname, port, and whether the SAP service is reachable.",
+            ),
+            Self::Http { kind, status, .. } => (
+                Report {
+                    status: Some(status.as_u16()),
+                    ..Report::new(kind.code())
+                },
+                kind.hint(),
+            ),
         };
-        Some(self.suggested_command().map_or_else(
-            || advice.to_owned(),
-            |command| format!("{advice} Run `{command}` to verify the connection."),
-        ))
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    ///
-    /// Only connectivity and authentication failures have a general remedy.
-    /// A 404 or 403 depends on what the caller was doing, so the operation
-    /// that wrapped this error supplies the command instead.
-    fn suggested_command(&self) -> Option<String> {
+        // Only connectivity and authentication failures have a general remedy.
+        // A 404 or 403 depends on what the caller was doing, so the operation
+        // that wrapped this error supplies the command instead.
         match self {
             Self::Network { .. }
             | Self::Http {
                 kind: SapHttpErrorKind::AuthenticationFailed,
                 ..
-            } => Some(suggested_command::system_test()),
-            _ => None,
+            } => {
+                let command = suggested_command::system_test();
+                report
+                    .with_hint(format!(
+                        "{advice} Run `{command}` to verify the connection."
+                    ))
+                    .with_command(command)
+            }
+            _ => report.with_hint(advice),
         }
     }
 }

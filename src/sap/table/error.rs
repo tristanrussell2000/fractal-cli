@@ -4,7 +4,7 @@ use regex::Regex;
 use thiserror::Error;
 
 use super::TableColumn;
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::sap::client::SapClientError;
 use crate::suggested_command;
 
@@ -134,117 +134,61 @@ pub enum TableError {
     PageOutOfReach { page_end: usize, maximum: usize },
 }
 
-impl TableError {
-    #[must_use]
-    pub fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for TableError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => Some(error),
-            Self::Query { source, .. } => Some(source.as_ref()),
-            _ => None,
-        }
-    }
-}
-
-impl ReportableError for TableError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Sap(error) => error.code(),
-            Self::EntityFieldsMissing { .. } => "table_fields_missing",
-            Self::FieldListTruncated { .. } => "table_field_list_truncated",
-            Self::FieldListUnreadable { .. } => "table_field_list_unreadable",
-            Self::Query { query, .. } => query.kind.code(),
-            Self::Parse(_) => "table_response_parse_error",
-            Self::CountMissing => "table_count_response_error",
-            Self::InvalidEntityName(_) => "invalid_table_entity_name",
-            Self::InvalidFieldName { .. } => "invalid_table_field_name",
-            Self::WhereContainsSemicolon => "where_contains_semicolon",
-            Self::QueryRequired => "table_query_required",
-            Self::QueryMustBeSelect => "table_query_must_be_select",
-            Self::QueryContainsSemicolon => "table_query_contains_semicolon",
-            Self::QueryLineTooLong { .. } => "table_query_line_too_long",
-            Self::PageTooLarge { .. } => "page_too_large",
-            Self::PageOutOfReach { .. } => "page_out_of_reach",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::Sap(error) => error.hint(),
-            Self::EntityFieldsMissing { .. } => Some(
-                "Check the name exists and is active. Field definitions are read from DD03L."
-                    .to_owned(),
+            Self::Sap(error) => error.report(),
+            Self::EntityFieldsMissing { .. } => Report::new("table_fields_missing").with_hint(
+                "Check the name exists and is active. Field definitions are read from DD03L.",
             ),
-            Self::FieldListTruncated { .. } => Some(
-                "This entity has an unusually large field list; Fractal cannot describe it safely."
-                    .to_owned(),
+            Self::FieldListTruncated { .. } => Report::new("table_field_list_truncated").with_hint(
+                "This entity has an unusually large field list; Fractal cannot describe it safely.",
             ),
-            Self::FieldListUnreadable { .. } => Some(
-                "The DD03L read did not return the expected columns.".to_owned(),
+            Self::FieldListUnreadable { .. } => Report::new("table_field_list_unreadable")
+                .with_hint("The DD03L read did not return the expected columns."),
+            Self::Query { query, source } => {
+                let report = source
+                    .report()
+                    .with_code(query.kind.code())
+                    .with_hint(query_hint(query));
+                match &query.entity {
+                    // The Levenshtein suggestions name likely columns; this
+                    // names the command that lists every valid one.
+                    Some(entity) if query.kind == TableQueryErrorKind::UnknownColumn => {
+                        report.with_command(suggested_command::table_metadata(entity))
+                    }
+                    _ => report,
+                }
+            }
+            Self::Parse(_) => Report::new("table_response_parse_error").with_hint(
+                "The SAP table data response did not match the expected dataPreview format.",
             ),
-            Self::Query { query, .. } => Some(query_hint(query)),
-            Self::Parse(_) => Some(
-                "The SAP table data response did not match the expected dataPreview format."
-                    .to_owned(),
+            Self::CountMissing => Report::new("table_count_response_error").with_hint(
+                "Retry the count; if it persists, inspect the freestyle dataPreview response.",
             ),
-            Self::CountMissing => Some(
-                "Retry the count; if it persists, inspect the freestyle dataPreview response."
-                    .to_owned(),
-            ),
-            Self::InvalidEntityName(_) => Some(
-                "Use a DDIC table, view, or CDS view name: letters, digits, underscore, and slash only."
-                    .to_owned(),
-            ),
-            Self::InvalidFieldName { entity, .. } => Some(format!(
-                "Field names may only contain letters, digits, and underscore. Run `{}` to list this entity's fields.",
-                suggested_command::table_metadata(entity)
-            )),
-            Self::WhereContainsSemicolon => Some(
-                "Semicolons are rejected to prevent multi-statement injection; express the filter as a single WHERE fragment, or use `fractal query` for a full statement."
-                    .to_owned(),
-            ),
-            Self::QueryRequired => Some("Provide a complete SELECT statement.".to_owned()),
-            Self::QueryMustBeSelect => Some(
-                "Only SELECT statements are accepted by the table-data query mode.".to_owned(),
-            ),
-            Self::QueryContainsSemicolon => Some(
-                "Remove the semicolon and provide exactly one SELECT statement.".to_owned(),
-            ),
-            Self::QueryLineTooLong { .. } => Some(
-                "Nothing was sent. Add a blank or a line break in that stretch, outside its literals; Fractal breaks longer lines there itself."
-                    .to_owned(),
-            ),
-            Self::PageTooLarge { maximum, .. } => Some(format!(
+            Self::InvalidEntityName(_) => Report::new("invalid_table_entity_name")
+                .with_hint("Use a DDIC table, view, or CDS view name: letters, digits, underscore, and slash only."),
+            Self::InvalidFieldName { entity, .. } => {
+                let metadata = suggested_command::table_metadata(entity);
+                Report::new("invalid_table_field_name")
+                    .with_hint(format!("Field names may only contain letters, digits, and underscore. Run `{metadata}` to list this entity's fields."))
+                    .with_command(metadata)
+            }
+            Self::WhereContainsSemicolon => Report::new("where_contains_semicolon")
+                .with_hint("Semicolons are rejected to prevent multi-statement injection; express the filter as a single WHERE fragment, or use `fractal query` for a full statement."),
+            Self::QueryRequired => Report::new("table_query_required")
+                .with_hint("Provide a complete SELECT statement."),
+            Self::QueryMustBeSelect => Report::new("table_query_must_be_select")
+                .with_hint("Only SELECT statements are accepted by the table-data query mode."),
+            Self::QueryContainsSemicolon => Report::new("table_query_contains_semicolon")
+                .with_hint("Remove the semicolon and provide exactly one SELECT statement."),
+            Self::QueryLineTooLong { .. } => Report::new("table_query_line_too_long")
+                .with_hint("Nothing was sent. Add a blank or a line break in that stretch, outside its literals; Fractal breaks longer lines there itself."),
+            Self::PageTooLarge { maximum, .. } => Report::new("page_too_large").with_hint(format!(
                 "Read it in pages: --limit {maximum}, then --offset {maximum} with the same limit, and so on."
             )),
-            Self::PageOutOfReach { .. } => Some(
-                "With `query`, ORDER BY a key and continue from the last value read with WHERE KEY > 'last value'. That is also faster than a deep --offset, which reads every row before the page."
-                    .to_owned(),
-            ),
-        }
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            // The Levenshtein suggestions name likely columns; this names the
-            // command that lists every valid one.
-            Self::Query { query, source } if query.kind == TableQueryErrorKind::UnknownColumn => {
-                query
-                    .entity
-                    .as_deref()
-                    .map(suggested_command::table_metadata)
-                    .or_else(|| source.suggested_command())
-            }
-            Self::InvalidFieldName { entity, .. } => {
-                Some(suggested_command::table_metadata(entity))
-            }
-            Self::Sap(error) => error.suggested_command(),
-            Self::Query { source, .. } => source.suggested_command(),
-            _ => None,
+            Self::PageOutOfReach { .. } => Report::new("page_out_of_reach")
+                .with_hint("With `query`, ORDER BY a key and continue from the last value read with WHERE KEY > 'last value'. That is also faster than a deep --offset, which reads every row before the page."),
         }
     }
 }
@@ -525,13 +469,7 @@ mod tests {
                         && query.identifier.as_deref() == Some(expected_identifier)
                         && query.message == message
             ));
-            assert!(matches!(
-                error.sap_error(),
-                Some(SapClientError::Http {
-                    status: StatusCode::BAD_REQUEST,
-                    ..
-                })
-            ));
+            assert_eq!(error.status(), Some(400));
         }
     }
 

@@ -46,7 +46,7 @@ use crate::config::EditPolicy;
 use crate::journal::JournalError;
 use crate::journal::entry::{RecordedObject, Stream};
 use crate::journal::recorder::{ActivationBefore, AfterImages, Journal, Resolution, resolve};
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::sap::object_family::AdtObjectFamily;
 use crate::suggested_command;
 
@@ -141,98 +141,60 @@ pub enum MetadataObjectActivationError {
     },
 }
 
-impl MetadataObjectActivationError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for MetadataObjectActivationError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::ActivationRequest { source, .. }
-            | Self::Verification { source, .. }
-            | Self::BeforeImageUnreadable { source, .. } => Some(source),
-            _ => None,
-        }
-    }
-}
-
-impl ReportableError for MetadataObjectActivationError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Validation(error) => error.code(),
-            Self::Journal(error) => error.code(),
-            Self::PackageNotAllowed(error) => error.code(),
-            Self::InactiveVersionProbe { .. } => "edit_activate_inactive_probe_failed",
-            Self::PostActivationProbe { .. } => "edit_activate_post_probe_failed",
-            Self::NoInactiveVersion { .. } => "edit_activate_no_inactive_version",
-            Self::TransportAttachment(error) => error.code(),
-            Self::ActivationRequest { .. } => "edit_activate_request_failed",
-            Self::ActivationRefused { .. } => "edit_activate_refused",
-            Self::Verification { .. } => "edit_activate_verification_failed",
-            Self::ResponseInvalid(error) => error.code(),
-            Self::BeforeImageUnreadable { .. } => "edit_activation_before_image_unreadable",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Validation(error) => return error.hint(),
-            Self::Journal(error) => return error.hint(),
-            Self::PackageNotAllowed(error) => return error.hint(),
-            Self::TransportAttachment(error) => return error.hint(),
-            Self::InactiveVersionProbe { .. } => {
-                "SAP could not say whether this object has pending changes, so activating it was not attempted."
-                    .to_owned()
-            }
-            Self::PostActivationProbe { .. } => {
-                "The activation was sent, but SAP could not say whether the object is still pending, so whether it activated is unknown. Read it before trying again."
-                    .to_owned()
-            }
+            Self::Validation(error) => error.report(),
+            Self::Journal(error) => error.report(),
+            Self::PackageNotAllowed(error) => error.report(),
+            Self::TransportAttachment(error) => error.report(),
+            Self::ResponseInvalid(error) => error.report(),
+            Self::InactiveVersionProbe { source, .. } => source
+                .report()
+                .with_code("edit_activate_inactive_probe_failed")
+                .with_hint("SAP could not say whether this object has pending changes, so activating it was not attempted."),
+            Self::PostActivationProbe { source, .. } => source
+                .report()
+                .with_code("edit_activate_post_probe_failed")
+                .with_hint("The activation was sent, but SAP could not say whether the object is still pending, so whether it activated is unknown. Read it before trying again."),
             // The probe answers for the calling user only, so say whose pending
             // changes are missing rather than implying the object has none.
-            Self::NoInactiveVersion { .. } => {
-                "You have no pending changes on this object, so there is nothing to activate. Write one with `fractal edit set-xml` first."
-                    .to_owned()
+            Self::NoInactiveVersion { object_type, name } => {
+                Report::new("edit_activate_no_inactive_version")
+                    .with_hint("You have no pending changes on this object, so there is nothing to activate. Write one with `fractal edit set-xml` first.")
+                    .with_command(suggested_command::object_search(object_type, name))
             }
-            Self::ActivationRequest { source, .. } => format!(
-                "The object was not activated. {}",
-                source.hint().unwrap_or_default()
-            ),
-            Self::ActivationRefused { messages, .. } => first_message_hint(
-                messages
-                    .iter()
-                    .filter(|message| message.severity == AdtMessageSeverity::Error)
-                    .map(|message| message.text.as_str()),
-                "The object is still inactive. Fix what SAP reported and activate again.",
-            ),
-            Self::Verification { .. } => {
-                "SAP answered the activation, but the object could not be read back, so whether it activated is unknown. Read it before trying again."
-                    .to_owned()
-            }
-            Self::ResponseInvalid(error) => return error.hint(),
-            Self::BeforeImageUnreadable { .. } => {
-                "Nothing was activated. Retry; or pass --no-journal to activate without a record, which leaves this activation impossible to undo.".to_owned()
-            }
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            // The type has to come from the error: a hardcoded one would send
-            // the caller looking for a data element when they activated a
-            // domain.
-            Self::NoInactiveVersion { object_type, name }
-            | Self::ActivationRefused {
-                object_type, name, ..
-            }
-            | Self::Verification {
-                object_type, name, ..
-            } => Some(suggested_command::object_search(object_type, name)),
-            Self::PackageNotAllowed(error) => error.suggested_command(),
-            Self::ActivationRequest { source, .. } => source.suggested_command(),
-            Self::TransportAttachment(error) => error.suggested_command(),
-            _ => None,
+            Self::ActivationRequest { source, .. } => source
+                .report()
+                .with_code("edit_activate_request_failed")
+                .led_by("The object was not activated."),
+            Self::ActivationRefused {
+                object_type,
+                name,
+                messages,
+                ..
+            } => Report::new("edit_activate_refused")
+                .with_hint(first_message_hint(
+                    messages
+                        .iter()
+                        .filter(|message| message.severity == AdtMessageSeverity::Error)
+                        .map(|message| message.text.as_str()),
+                    "The object is still inactive. Fix what SAP reported and activate again.",
+                ))
+                .with_command(suggested_command::object_search(object_type, name)),
+            Self::Verification {
+                object_type,
+                name,
+                source,
+            } => source
+                .report()
+                .with_code("edit_activate_verification_failed")
+                .with_hint("SAP answered the activation, but the object could not be read back, so whether it activated is unknown. Read it before trying again.")
+                .with_command(suggested_command::object_search(object_type, name)),
+            Self::BeforeImageUnreadable { source, .. } => source
+                .report()
+                .with_code("edit_activation_before_image_unreadable")
+                .with_hint("Nothing was activated. Retry; or pass --no-journal to activate without a record, which leaves this activation impossible to undo."),
         }
     }
 }

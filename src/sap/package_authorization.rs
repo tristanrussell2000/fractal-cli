@@ -26,7 +26,7 @@ use super::{
 };
 use crate::config::{EditPolicy, TEMPORARY_PACKAGE};
 use crate::pattern::glob_matches;
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::suggested_command;
 
 /// A refusal, or a failure to establish where an object lives.
@@ -54,38 +54,16 @@ pub enum PackageAuthorizationError {
     },
 }
 
-impl PackageAuthorizationError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for PackageAuthorizationError {
+    fn to_report(&self) -> Report {
         match self {
-            // Explicit reborrow rather than deref coercion: this is `const`
-            // because callers in other error types are.
-            Self::PackageLookup { source, .. } => Some(&**source),
-            _ => None,
-        }
-    }
-}
-
-impl ReportableError for PackageAuthorizationError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::PackageNotAllowed { .. } => "object_outside_edit_packages",
-            Self::PackageUnknown { .. } => "object_package_unknown",
-            Self::PackageLookup { .. } => "object_package_lookup_failed",
-            Self::Parse { .. } => "adt_response_parse_error",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
+            // Nothing to suggest: the remedy is `fractal auth set`, which
+            // changes configuration, and a suggested command may be run
+            // directly, so it must never mutate anything. The hint says it.
             Self::PackageNotAllowed {
                 package, patterns, ..
-            } => {
-                if patterns.is_empty() {
+            } => Report::new("object_outside_edit_packages")
+                .with_hint(if patterns.is_empty() {
                     "This profile grants no packages at all, so nothing is editable. Grant some with `fractal auth set --package <pattern>`."
                         .to_owned()
                 } else {
@@ -93,29 +71,16 @@ impl ReportableError for PackageAuthorizationError {
                         "This profile may edit packages matching {}. The object is in {package}. Change the object, or grant its package with `fractal auth set --package <pattern>`.",
                         patterns.join(", ")
                     )
-                }
-            }
-            // Fail closed: an unproven package is not an authorized one.
-            Self::PackageUnknown { .. } => {
-                "The object's metadata carries no package, so the package allowlist cannot authorize it. Check the object with `fractal object xml`."
-                    .to_owned()
-            }
-            Self::PackageLookup { source, .. } => source.hint()?,
-            Self::Parse { source, .. } => source.hint()?,
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            // Show the caller the metadata that failed to name a package.
-            Self::PackageUnknown { object_uri, .. } => {
-                Some(suggested_command::object_xml(object_uri))
-            }
-            // Nothing to suggest: the remedy is `fractal auth set`, which
-            // changes configuration, and a suggested command may be run
-            // directly, so it must never mutate anything. The hint says it.
-            Self::PackageNotAllowed { .. } | Self::Parse { .. } => None,
-            Self::PackageLookup { source, .. } => source.suggested_command(),
+                }),
+            // Fail closed: an unproven package is not an authorized one. Show
+            // the caller the metadata that failed to name it.
+            Self::PackageUnknown { object_uri, .. } => Report::new("object_package_unknown")
+                .with_hint("The object's metadata carries no package, so the package allowlist cannot authorize it. Check the object with `fractal object xml`.")
+                .with_command(suggested_command::object_xml(object_uri)),
+            Self::PackageLookup { source, .. } => source
+                .report()
+                .with_code("object_package_lookup_failed"),
+            Self::Parse { source, .. } => source.report(),
         }
     }
 }

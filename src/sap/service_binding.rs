@@ -37,7 +37,7 @@ use super::{
     package_authorization::{PackageAuthorizationError, authorize_object_package},
 };
 use crate::config::EditPolicy;
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::suggested_command;
 
 const BUSINESS_SERVICES: &str = "/sap/bc/adt/businessservices";
@@ -253,114 +253,96 @@ pub enum ServiceBindingError {
     },
 }
 
-impl ReportableError for ServiceBindingError {
-    fn code(&self) -> &'static str {
+const NOTHING_CHANGED: &str =
+    "Nothing was changed by this command. Check the connection and retry.";
+const NAME_A_VERSION: &str = "Pass --service-version with one of the versions listed.";
+
+impl Reports for ServiceBindingError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Validation(error) => error.code(),
-            Self::PackageNotAllowed(error) => error.code(),
-            Self::NotFound { .. } => "binding_not_found",
-            Self::Read { .. } => "binding_read_failed",
-            Self::Parse { .. } => "binding_response_parse_error",
-            Self::NotActive { .. } => "binding_not_active",
-            Self::TypeUnsupported { .. } => "binding_type_unsupported",
-            Self::ServiceVersionAmbiguous { .. } => "binding_service_version_ambiguous",
-            Self::ServiceVersionUnknown { .. } => "binding_service_version_unknown",
-            Self::NotPublished { .. } => "binding_not_published",
-            Self::PathInvalid { .. } => "binding_path_invalid",
-            Self::GetFailed { .. } => "binding_get_failed",
-            Self::Request { operation, .. } => match operation {
-                PublishOperation::Publish => "binding_publish_request_failed",
-                PublishOperation::Unpublish => "binding_unpublish_request_failed",
-            },
-            Self::Refused { operation, .. } => match operation {
+            Self::Validation(error) => error.report(),
+            Self::PackageNotAllowed(error) => error.report(),
+            Self::NotFound { name } => Report::new("binding_not_found")
+                .with_hint("Check the name, or search for the binding.")
+                .with_command(suggested_command::object_search("SRVB", name)),
+            Self::Read { name, source, .. } => source
+                .report()
+                .with_code("binding_read_failed")
+                .with_hint(NOTHING_CHANGED)
+                .with_command(suggested_command::binding_show(name)),
+            Self::Parse { .. } => Report::new("binding_response_parse_error").with_hint(
+                "SAP's answer did not have the expected shape; nothing further was sent.",
+            ),
+            Self::NotActive { name } => Report::new("binding_not_active").with_hint(format!(
+                "Only an active binding can be published. Activate it first with `fractal edit activate --type SRVB --name {name}`."
+            )),
+            Self::TypeUnsupported { .. } => Report::new("binding_type_unsupported")
+                .with_hint("INA and SQL bindings have no publish step that Fractal drives."),
+            Self::ServiceVersionAmbiguous { name, .. } => {
+                Report::new("binding_service_version_ambiguous")
+                    .with_hint(NAME_A_VERSION)
+                    .with_command(suggested_command::binding_show(name))
+            }
+            Self::ServiceVersionUnknown { name, .. } => {
+                Report::new("binding_service_version_unknown")
+                    .with_hint(NAME_A_VERSION)
+                    .with_command(suggested_command::binding_show(name))
+            }
+            Self::Request {
+                operation,
+                name,
+                source,
+            } => source
+                .report()
+                .with_code(match operation {
+                    PublishOperation::Publish => "binding_publish_request_failed",
+                    PublishOperation::Unpublish => "binding_unpublish_request_failed",
+                })
+                .with_hint(NOTHING_CHANGED)
+                .with_command(suggested_command::binding_show(name)),
+            Self::Refused {
+                operation,
+                name,
+                message,
+            } => Report::new(match operation {
                 PublishOperation::Publish => "binding_publish_failed",
                 PublishOperation::Unpublish => "binding_unpublish_failed",
-            },
-            Self::Unverified { operation, .. } => match operation {
-                PublishOperation::Publish => "binding_publish_unverified",
-                PublishOperation::Unpublish => "binding_unpublish_unverified",
-            },
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::Validation(error) => error.status(),
-            Self::PackageNotAllowed(error) => error.status(),
-            Self::Read { source, .. }
-            | Self::Request { source, .. }
-            | Self::GetFailed { source, .. } => sap_http_status(Some(source)),
-            _ => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Validation(error) => return error.hint(),
-            Self::PackageNotAllowed(error) => return error.hint(),
-            Self::NotFound { .. } => "Check the name, or search for the binding.".to_owned(),
-            Self::Read { .. } | Self::Request { .. } => {
-                "Nothing was changed by this command. Check the connection and retry.".to_owned()
-            }
-            Self::Parse { .. } => {
-                "SAP's answer did not have the expected shape; nothing further was sent."
-                    .to_owned()
-            }
-            Self::NotActive { name } => format!(
-                "Only an active binding can be published. Activate it first with `fractal edit activate --type SRVB --name {name}`."
-            ),
-            Self::TypeUnsupported { .. } => {
-                "INA and SQL bindings have no publish step that Fractal drives.".to_owned()
-            }
-            Self::NotPublished { name } => format!(
-                "Nothing answers at the service URL until it is published. Publish it with `fractal binding publish --name {name}`."
-            ),
-            Self::PathInvalid { .. } => {
-                "Give the part of the URL after the service root, such as `Items?$top=5` or `$metadata`.".to_owned()
-            }
-            Self::GetFailed { source, .. } => match source {
-                SapClientError::Http { status, .. } if status.as_u16() == 404 => {
-                    "Check the entity set and key against the service's `$metadata`.".to_owned()
-                }
-                SapClientError::Http { status, .. } if status.is_server_error() => {
-                    "The service failed inside SAP; nothing was changed. If it left a short dump, the suggested command shows it.".to_owned()
-                }
-                _ => "The message is the service's own; nothing was changed.".to_owned(),
-            },
-            Self::ServiceVersionAmbiguous { .. } | Self::ServiceVersionUnknown { .. } => {
-                "Pass --service-version with one of the versions listed.".to_owned()
-            }
-            Self::Refused { message, .. } => message.long_text.clone().map_or_else(
+            })
+            .with_hint(message.long_text.as_ref().map_or_else(
                 || "SAP gave no further detail.".to_owned(),
                 |long| format!("SAP: {long}"),
-            ),
-            Self::Unverified { .. } => {
-                "Read the binding's state again before retrying; the registration may still be catching up, or SAP may have dropped the request.".to_owned()
+            ))
+            .with_command(suggested_command::binding_show(name)),
+            Self::NotPublished { name } => Report::new("binding_not_published")
+                .with_hint(format!(
+                    "Nothing answers at the service URL until it is published. Publish it with `fractal binding publish --name {name}`."
+                ))
+                .with_command(suggested_command::binding_show(name)),
+            Self::PathInvalid { .. } => Report::new("binding_path_invalid")
+                .with_hint("Give the part of the URL after the service root, such as `Items?$top=5` or `$metadata`."),
+            Self::GetFailed { name, source, .. } => {
+                let report = source.report().with_code("binding_get_failed");
+                match source {
+                    SapClientError::Http { status, .. } if status.is_server_error() => report
+                        .with_hint("The service failed inside SAP; nothing was changed. If it left a short dump, the suggested command shows it.")
+                        .with_command(suggested_command::dump_show_latest()),
+                    _ => report
+                        .with_hint(if source.is_not_found() {
+                            "Check the entity set and key against the service's `$metadata`."
+                        } else {
+                            "The message is the service's own; nothing was changed."
+                        })
+                        .with_command(suggested_command::binding_show(name)),
+                }
             }
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::Validation(error) => error.suggested_command(),
-            Self::PackageNotAllowed(error) => error.suggested_command(),
-            Self::NotFound { name } => Some(suggested_command::object_search("SRVB", name)),
-            Self::NotActive { .. }
-            | Self::TypeUnsupported { .. }
-            | Self::Parse { .. }
-            | Self::PathInvalid { .. } => None,
-            Self::GetFailed {
-                source: SapClientError::Http { status, .. },
-                ..
-            } if status.is_server_error() => Some(suggested_command::dump_show_latest()),
-            Self::Read { name, .. }
-            | Self::ServiceVersionAmbiguous { name, .. }
-            | Self::ServiceVersionUnknown { name, .. }
-            | Self::Request { name, .. }
-            | Self::Refused { name, .. }
-            | Self::Unverified { name, .. }
-            | Self::NotPublished { name }
-            | Self::GetFailed { name, .. } => Some(suggested_command::binding_show(name)),
+            Self::Unverified {
+                operation, name, ..
+            } => Report::new(match operation {
+                PublishOperation::Publish => "binding_publish_unverified",
+                PublishOperation::Unpublish => "binding_unpublish_unverified",
+            })
+            .with_hint("Read the binding's state again before retrying; the registration may still be catching up, or SAP may have dropped the request.")
+            .with_command(suggested_command::binding_show(name)),
         }
     }
 }

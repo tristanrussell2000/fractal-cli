@@ -205,15 +205,10 @@ impl TryFrom<RepositoryKind> for MetadataAdtObjectType {
 #[error("unsupported metadata object type '{0}'")]
 pub struct MetadataObjectTypeError(pub String);
 
-impl ReportableError for MetadataObjectTypeError {
-    fn code(&self) -> &'static str {
-        "unsupported_metadata_object_type"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "Metadata objects are DTEL, DOMA, TTYP and MSAG. Source-based types use the same commands."
-                .to_owned(),
+impl Reports for MetadataObjectTypeError {
+    fn to_report(&self) -> Report {
+        Report::new("unsupported_metadata_object_type").with_hint(
+            "Metadata objects are DTEL, DOMA, TTYP and MSAG. Source-based types use the same commands.",
         )
     }
 }
@@ -394,16 +389,9 @@ impl ServiceBindingType {
 #[error("unsupported service binding type '{0}'")]
 pub struct ServiceBindingTypeError(pub String);
 
-impl ReportableError for ServiceBindingTypeError {
-    fn code(&self) -> &'static str {
-        "unsupported_binding_type"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "Use odata-v2-ui, odata-v2-web-api, odata-v4-ui, or odata-v4-web-api. SAP also has INA and SQL bindings, which this command does not build."
-                .to_owned(),
-        )
+impl Reports for ServiceBindingTypeError {
+    fn to_report(&self) -> Report {
+        Report::new("unsupported_binding_type").with_hint("Use odata-v2-ui, odata-v2-web-api, odata-v4-ui, or odata-v4-web-api. SAP also has INA and SQL bindings, which this command does not build.")
     }
 }
 

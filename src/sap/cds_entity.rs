@@ -17,7 +17,7 @@ use super::{
     editable_source::{EditableAdtObjectType, editable_source_identity},
     find_attribute_value, find_children, find_non_empty_attribute,
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 const ELEMENT_INFO_PATH: &str = "/sap/bc/adt/ddic/ddl/elementinfo";
 
@@ -113,47 +113,24 @@ impl CdsEntityError {
     }
 }
 
-impl ReportableError for CdsEntityError {
-    fn code(&self) -> &'static str {
+impl Reports for CdsEntityError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => error.code(),
-            Self::Parse(_) => "cds_entity_response_invalid",
-            Self::InvalidName(_) => "invalid_object_name",
-            Self::NotFound(_) => "cds_entity_not_found",
-            Self::NotActive(_) => "cds_entity_not_active",
-            Self::NotCds { .. } => "not_a_cds_entity",
-            Self::InactiveNotServed => "cds_inactive_version_not_served",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(match self {
-            Self::Sap(error) => Some(error),
-            _ => None,
-        })
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::Sap(error) => error.hint(),
-            Self::Parse(_) => Some("The element info response was not valid ADT XML.".to_owned()),
-            Self::InvalidName(_) => {
-                Some("Use a DDIC name: letters, digits, underscore and slash only.".to_owned())
-            }
-            Self::NotFound(_) => Some(
-                "Search for the name to see what it actually is: `fractal object search <NAME>`."
-                    .to_owned(),
-            ),
-            Self::NotActive(name) => Some(format!(
-                "Activate it first: `fractal edit activate --type DDLS --name {name}`. To see what is staged, read its source with `fractal edit read --type DDLS --name {name}`."
-            )),
-            Self::NotCds { .. } => Some(
-                "Run `fractal object show` without --type to read it as what it is.".to_owned(),
-            ),
-            Self::InactiveNotServed => Some(
-                "Leave out --version inactive, or activate the entity first and read it then."
-                    .to_owned(),
-            ),
+            Self::Sap(error) => error.report(),
+            Self::Parse(_) => Report::new("cds_entity_response_invalid")
+                .with_hint("The element info response was not valid ADT XML."),
+            Self::InvalidName(_) => Report::new("invalid_object_name")
+                .with_hint("Use a DDIC name: letters, digits, underscore and slash only."),
+            Self::NotFound(_) => Report::new("cds_entity_not_found")
+                .with_hint("Search for the name to see what it actually is: `fractal object search <NAME>`."),
+            Self::NotActive(name) => Report::new("cds_entity_not_active")
+                .with_hint(format!(
+                    "Activate it first: `fractal edit activate --type DDLS --name {name}`. To see what is staged, read its source with `fractal edit read --type DDLS --name {name}`."
+                )),
+            Self::NotCds { .. } => Report::new("not_a_cds_entity")
+                .with_hint("Run `fractal object show` without --type to read it as what it is."),
+            Self::InactiveNotServed => Report::new("cds_inactive_version_not_served")
+                .with_hint("Leave out --version inactive, or activate the entity first and read it then."),
         }
     }
 }

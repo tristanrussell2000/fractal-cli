@@ -8,7 +8,7 @@ use super::{
     adt_version::AdtVersion,
     client::{SapClient, SapClientError},
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::suggested_command;
 
 /// A failure while reading an object's description.
@@ -24,49 +24,16 @@ pub enum ObjectInfoError {
     NoDescription(String),
 }
 
-impl ObjectInfoError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for ObjectInfoError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-impl ReportableError for ObjectInfoError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Sap(error) => error.code(),
-            Self::Uri(error) => error.code(),
-            Self::Parse(error) => error.code(),
-            Self::NoDescription(_) => "no_description",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Sap(error) => error.hint()?,
-            Self::Uri(error) => error.hint()?,
-            Self::Parse(error) => error.hint()?,
-            Self::NoDescription(_) => {
-                "This URI doesn't expose a description (shadow or fragment URIs are common causes). Try `fractal object xml` for full metadata, or strip any #fragment from the URI and retry against the primary object."
-                    .to_owned()
-            }
-        })
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
+            Self::Sap(error) => error.report(),
+            Self::Uri(error) => error.report(),
+            Self::Parse(error) => error.report(),
             // The object exists; only this view of it lacks a description.
-            Self::NoDescription(uri) => Some(suggested_command::object_xml(uri)),
-            Self::Sap(error) => error.suggested_command(),
-            Self::Uri(_) | Self::Parse(_) => None,
+            Self::NoDescription(uri) => Report::new("no_description")
+                .with_hint("This URI doesn't expose a description (shadow or fragment URIs are common causes). Try `fractal object xml` for full metadata, or strip any #fragment from the URI and retry against the primary object.")
+                .with_command(suggested_command::object_xml(uri)),
         }
     }
 }

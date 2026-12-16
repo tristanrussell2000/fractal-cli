@@ -40,7 +40,7 @@ use super::{
 };
 use crate::config::EditPolicy;
 use crate::journal::recorder::{AfterImages, Journal, Resolution, resolve};
-use crate::reportable_error::ReportableError;
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::source_change::same_source;
 use crate::suggested_command;
 
@@ -137,65 +137,46 @@ fn describe(members: &[MemberSummary]) -> String {
         .join(", ")
 }
 
-impl ReportableError for GroupActivationError {
-    fn code(&self) -> &'static str {
+impl Reports for GroupActivationError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Member { source, .. } => source.code(),
-            Self::Duplicate { .. } => "edit_activation_duplicate_object",
-            Self::NothingToActivate { .. } => "edit_activation_no_inactive_source",
-            Self::Request(_) => "edit_activation_request_failed",
-            Self::Incomplete { .. } => "edit_activation_incomplete",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::Member { source, .. } => source.status(),
-            Self::Request(source) => crate::reportable_error::sap_http_status(Some(source)),
-            _ => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Member { source, .. } => return source.hint(),
-            Self::Duplicate { .. } => "Name each object once.".to_owned(),
-            Self::NothingToActivate { .. } => {
-                "Save an inactive change to at least one of them first.".to_owned()
+            Self::Member { source, .. } => source.report(),
+            Self::Duplicate { .. } => {
+                Report::new("edit_activation_duplicate_object").with_hint("Name each object once.")
             }
-            Self::Request(_) => {
-                "The request may have reached SAP. Check each object's state before retrying."
-                    .to_owned()
-            }
-            Self::Incomplete { members } => first_message_hint(
-                members
-                    .iter()
-                    .filter_map(|member| member.first_error.as_deref()),
-                "Fix what SAP reports, then run the same command again: re-activating the group clears every object, including any left published but still listed.",
-            ),
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::Member { source, .. } => source.suggested_command(),
-            // The object that failed, ahead of one left only half-finished.
-            Self::Incomplete { members } => members
-                .iter()
-                .find(|member| member.outcome == GroupOutcome::NotActivated)
-                .or_else(|| {
+            Self::NothingToActivate { .. } => Report::new("edit_activation_no_inactive_source")
+                .with_hint("Save an inactive change to at least one of them first."),
+            Self::Request(source) => source
+                .report()
+                .with_code("edit_activation_request_failed")
+                .with_hint(
+                    "The request may have reached SAP. Check each object's state before retrying.",
+                ),
+            Self::Incomplete { members } => {
+                let report = Report::new("edit_activation_incomplete").with_hint(first_message_hint(
                     members
                         .iter()
-                        .find(|member| member.outcome != GroupOutcome::Activated)
-                })
-                .map(|member| {
-                    suggested_command::edit_check(
+                        .filter_map(|member| member.first_error.as_deref()),
+                    "Fix what SAP reports, then run the same command again: re-activating the group clears every object, including any left published but still listed.",
+                ));
+                // The object that failed, ahead of one left only half-finished.
+                let failed = members
+                    .iter()
+                    .find(|member| member.outcome == GroupOutcome::NotActivated)
+                    .or_else(|| {
+                        members
+                            .iter()
+                            .find(|member| member.outcome != GroupOutcome::Activated)
+                    });
+                match failed {
+                    Some(member) => report.with_command(suggested_command::edit_check(
                         member.object_type.as_str(),
                         &member.name,
                         AdtVersion::Inactive.as_str(),
-                    )
-                }),
-            _ => None,
+                    )),
+                    None => report,
+                }
+            }
         }
     }
 }

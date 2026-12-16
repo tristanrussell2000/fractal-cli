@@ -25,16 +25,6 @@ pub enum AdtInactiveSourceProbeError {
     Parse(#[from] roxmltree::Error),
 }
 
-impl AdtInactiveSourceProbeError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
-        match self {
-            Self::Sap(error) => Some(error),
-            Self::Parse(_) => None,
-        }
-    }
-}
-
 impl Reports for AdtInactiveSourceProbeError {
     fn to_report(&self) -> Report {
         match self {
@@ -150,27 +140,12 @@ pub enum InactiveObjectsError {
     Parse(#[from] roxmltree::Error),
 }
 
-impl ReportableError for InactiveObjectsError {
-    fn code(&self) -> &'static str {
+impl Reports for InactiveObjectsError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => error.code(),
-            Self::Parse(_) => "inactive_objects_response_invalid",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        crate::reportable_error::sap_http_status(match self {
-            Self::Sap(error) => Some(error),
-            Self::Parse(_) => None,
-        })
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::Sap(error) => error.hint(),
-            Self::Parse(_) => {
-                Some("The SAP inactive-object response did not contain valid ADT XML.".to_owned())
-            }
+            Self::Sap(error) => error.report(),
+            Self::Parse(_) => Report::new("inactive_objects_response_invalid")
+                .with_hint("The SAP inactive-object response did not contain valid ADT XML."),
         }
     }
 }

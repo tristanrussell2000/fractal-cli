@@ -4,11 +4,11 @@
 
 ### Changed
 
-- **A write that failed on something underneath it passes on what that failure knows.** Writes,
-  discards, deletes, package and message commands now add `suggested_command`: `system test` when
-  SAP could not be reached or refused the login, and `transport show` when another request holds a
-  message class. More of their failures report SAP's HTTP `status`. Nothing suggested writes, and
-  codes and hints are unchanged.
+- **A command that failed on something underneath it passes on what that failure knows.** More
+  failures carry a `suggested_command`: `system test` when SAP could not be reached or refused the
+  login, `transport show` when another request holds a message class, and for `table insert`, `set`,
+  `remove` and their undo, `transport list`, `table metadata` or `dump show --latest`. More of them
+  report SAP's HTTP `status`. No suggestion writes anything, and codes and hints are unchanged.
 - A package that cannot be locked reads `could not lock the package: …`, without its name.
 
 ### Fixed

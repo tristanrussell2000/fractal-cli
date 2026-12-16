@@ -10,7 +10,7 @@ use super::{
     client::{SapClient, SapClientError},
     repository_kind::{AdtObjectType, RepositoryKind},
 };
-use crate::reportable_error::{Report, ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::{pattern::glob_matches, source_change::source_sha256, suggested_command};
 
 const SOURCE_SUFFIX: &str = "/source/main";
@@ -250,29 +250,16 @@ pub enum EditableAdtSourceTargetError {
     },
 }
 
-impl ReportableError for EditableAdtSourceTargetError {
-    fn code(&self) -> &'static str {
+impl Reports for EditableAdtSourceTargetError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::UnsupportedObjectType(_) => "unsupported_edit_object_type",
-            Self::InvalidObjectName(_) => "invalid_edit_object_name",
-            Self::IncludeOnNonClass { .. } => "edit_include_not_a_class",
+            Self::UnsupportedObjectType(_) => Report::new("unsupported_edit_object_type")
+                .with_hint("Use one of the supported source types: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS."),
+            Self::InvalidObjectName(_) => Report::new("invalid_edit_object_name")
+                .with_hint("Use an ABAP object name containing letters, digits, or underscores, optionally in the form /NAMESPACE/NAME."),
+            Self::IncludeOnNonClass { .. } => Report::new("edit_include_not_a_class")
+                .with_hint("Drop --include: an object other than a class has a single source."),
         }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::UnsupportedObjectType(_) => {
-                "Use one of the supported source types: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS."
-                    .to_owned()
-            }
-            Self::InvalidObjectName(_) => {
-                "Use an ABAP object name containing letters, digits, or underscores, optionally in the form /NAMESPACE/NAME."
-                    .to_owned()
-            }
-            Self::IncludeOnNonClass { .. } => {
-                "Drop --include: an object other than a class has a single source.".to_owned()
-            }
-        })
     }
 }
 
@@ -284,20 +271,15 @@ pub struct CustomerNamespaceError {
     pub namespaces: Vec<String>,
 }
 
-impl ReportableError for CustomerNamespaceError {
-    fn code(&self) -> &'static str {
-        "object_outside_customer_namespaces"
-    }
-
-    fn hint(&self) -> Option<String> {
+impl Reports for CustomerNamespaceError {
+    fn to_report(&self) -> Report {
+        let report = Report::new("object_outside_customer_namespaces");
         if self.namespaces.is_empty() {
-            return Some(
-                "Configure at least one customer namespace on the selected profile before editing."
-                    .to_owned(),
+            return report.with_hint(
+                "Configure at least one customer namespace on the selected profile before editing.",
             );
         }
-
-        Some(format!(
+        report.with_hint(format!(
             "Only objects matching these configured patterns may be edited: {}.",
             self.namespaces.join(", ")
         ))
@@ -311,14 +293,9 @@ pub struct TransportRequestError {
     pub value: String,
 }
 
-impl ReportableError for TransportRequestError {
-    fn code(&self) -> &'static str {
-        "invalid_transport_request"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some("Use a transport request identifier containing 1-20 ASCII letters or digits, for example AB1K900575."
-            .to_owned())
+impl Reports for TransportRequestError {
+    fn to_report(&self) -> Report {
+        Report::new("invalid_transport_request").with_hint("Use a transport request identifier containing 1-20 ASCII letters or digits, for example AB1K900575.")
     }
 }
 
@@ -333,21 +310,13 @@ pub enum AdtEditTargetValidationError {
     InvalidTransport(#[from] TransportRequestError),
 }
 
-impl ReportableError for AdtEditTargetValidationError {
-    fn code(&self) -> &'static str {
+impl Reports for AdtEditTargetValidationError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::InvalidObject(error) => error.code(),
-            Self::Namespace(error) => error.code(),
-            Self::InvalidTransport(error) => error.code(),
+            Self::InvalidObject(error) => error.report(),
+            Self::Namespace(error) => error.report(),
+            Self::InvalidTransport(error) => error.report(),
         }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::InvalidObject(error) => error.hint()?,
-            Self::Namespace(error) => error.hint()?,
-            Self::InvalidTransport(error) => error.hint()?,
-        })
     }
 }
 
@@ -391,59 +360,41 @@ pub enum AdtSourceReadError {
 }
 
 impl AdtSourceReadError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
+    /// Whether SAP answered that this version of the source does not exist.
+    pub(super) const fn is_not_found(&self) -> bool {
         match self {
-            Self::Sap { source, .. } | Self::IncludeNotFound { source, .. } => Some(source),
-            Self::InvalidTarget(_) | Self::InvalidSourceEncoding { .. } => None,
+            Self::Sap { source, .. } | Self::IncludeNotFound { source, .. } => {
+                source.is_not_found()
+            }
+            Self::InvalidTarget(_) | Self::InvalidSourceEncoding { .. } => false,
         }
     }
 }
 
-impl ReportableError for AdtSourceReadError {
-    fn code(&self) -> &'static str {
+impl Reports for AdtSourceReadError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::InvalidTarget(error) => error.code(),
-            Self::Sap { source, .. } => source.code(),
-            Self::IncludeNotFound { .. } => "edit_include_not_found",
-            Self::InvalidSourceEncoding { .. } => "edit_source_encoding_error",
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::InvalidTarget(error) => error.hint()?,
-            Self::Sap { source, .. } => source.hint()?,
-            // A class has no test-classes include until one is created, so
-            // this is an ordinary answer and not necessarily a missing class.
-            Self::IncludeNotFound { .. } => {
-                "Either the class does not exist, or it has no such include. The class document lists the includes it has; `fractal edit set --include testclasses` creates the test-classes include.".to_owned()
-            }
-            Self::InvalidSourceEncoding { .. } => {
-                "The native ADT source response must be valid UTF-8 before it can be patched safely."
-                    .to_owned()
-            }
-        })
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
+            Self::InvalidTarget(error) => error.report(),
             Self::Sap {
                 object_type,
                 name,
                 source,
-            } if source.is_not_found() => Some(suggested_command::object_search(object_type, name)),
-            Self::Sap { source, .. } => source.suggested_command(),
-            Self::IncludeNotFound { object_uri, .. } => {
-                Some(suggested_command::object_xml(object_uri))
-            }
-            Self::InvalidTarget(_) | Self::InvalidSourceEncoding { .. } => None,
+            } if source.is_not_found() => source
+                .report()
+                .with_command(suggested_command::object_search(object_type, name)),
+            Self::Sap { source, .. } => source.report(),
+            // A class has no test-classes include until one is created, so
+            // this is an ordinary answer and not necessarily a missing class.
+            Self::IncludeNotFound {
+                object_uri, source, ..
+            } => source
+                .report()
+                .with_code("edit_include_not_found")
+                .with_hint("Either the class does not exist, or it has no such include. The class document lists the includes it has; `fractal edit set --include testclasses` creates the test-classes include.")
+                .with_command(suggested_command::object_xml(object_uri)),
+            Self::InvalidSourceEncoding { .. } => Report::new("edit_source_encoding_error")
+                .with_hint("The native ADT source response must be valid UTF-8 before it can be patched safely."),
         }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
     }
 }
 

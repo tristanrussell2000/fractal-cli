@@ -19,7 +19,7 @@ use super::{
     client::{SapClient, SapClientError},
     find_attribute_value, find_children, find_non_empty_attribute,
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 const NAVIGATION_PATH: &str = "/sap/bc/adt/navigation/target";
 const DECLARATION_BLOCK: &str = "/source/definitionBlock";
@@ -85,35 +85,16 @@ pub enum OutlineError {
     NoSuchMethod { object: String, method: String },
 }
 
-impl ReportableError for OutlineError {
-    fn code(&self) -> &'static str {
+impl Reports for OutlineError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => error.code(),
-            Self::Parse(_) => "outline_response_invalid",
-            Self::Unsupported(_) => "outline_unsupported",
-            Self::NoSuchMethod { .. } => "outline_no_such_method",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(match self {
-            Self::Sap(error) => Some(error),
-            _ => None,
-        })
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::Sap(error) => error.hint(),
-            Self::Parse(_) => Some("SAP's object structure was not valid ADT XML.".to_owned()),
-            Self::Unsupported(_) => Some(
-                "Read the source with `fractal object source`; a CDS view's fields come from `fractal object show`."
-                    .to_owned(),
-            ),
-            Self::NoSuchMethod { .. } => Some(
-                "Run `fractal object outline` for the methods it has. A local class's method is written LCL_NAME=>METHOD."
-                    .to_owned(),
-            ),
+            Self::Sap(error) => error.report(),
+            Self::Parse(_) => Report::new("outline_response_invalid")
+                .with_hint("SAP's object structure was not valid ADT XML."),
+            Self::Unsupported(_) => Report::new("outline_unsupported")
+                .with_hint("Read the source with `fractal object source`; a CDS view's fields come from `fractal object show`."),
+            Self::NoSuchMethod { .. } => Report::new("outline_no_such_method")
+                .with_hint("Run `fractal object outline` for the methods it has. A local class's method is written LCL_NAME=>METHOD."),
         }
     }
 }

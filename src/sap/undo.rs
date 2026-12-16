@@ -58,7 +58,7 @@ use crate::journal::entry::{
     RecordedObject, Stream,
 };
 use crate::journal::recorder::Journal;
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::source_change::{SourceChangePlanError, source_sha256};
 
 /// What undoing one stream involves.
@@ -232,125 +232,68 @@ pub enum UndoError {
     MetadataActivation(Box<MetadataObjectActivationError>),
 }
 
-impl UndoError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
-        match self {
-            Self::CurrentStateUnreadable { source, .. } => Some(source),
-            Self::CurrentSourceUnreadable { source, .. } => source.sap_error(),
-            _ => None,
-        }
-    }
+fn journal_show(id: &str) -> String {
+    format!("fractal journal show {id}")
 }
 
-impl ReportableError for UndoError {
-    fn code(&self) -> &'static str {
+impl Reports for UndoError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Validation(error) => error.code(),
-            Self::PackageNotAllowed(error) => error.code(),
-            Self::Journal(error) => error.code(),
-            Self::UnsupportedOperation { .. } => "undo_unsupported_operation",
-            Self::WouldDelete { .. } => "undo_would_delete",
-            Self::Unresolved { .. } => "undo_entry_unresolved",
-            Self::AlreadyUndone { .. } => "undo_already_undone",
-            Self::Ungated { .. } => "undo_no_after_image",
-            Self::Stale(_) => "undo_stale",
-            Self::PendingWork { .. } => "undo_pending_work",
-            Self::PendingWorkProbe { .. } => "undo_pending_work_probe_failed",
-            Self::CurrentStateUnreadable { .. } | Self::CurrentSourceUnreadable { .. } => {
-                "undo_current_state_unreadable"
-            }
-            Self::ResponseInvalid(error) => error.code(),
-            Self::InactiveWrite(error) => error.code(),
-            Self::MetadataWrite(error) => error.code(),
-            Self::Activation(error) => error.code(),
-            Self::MetadataActivation(error) => error.code(),
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Validation(error) => return error.hint(),
-            Self::PackageNotAllowed(error) => return error.hint(),
-            Self::Journal(error) => return error.hint(),
-            Self::UnsupportedOperation { .. } => {
-                "Undoing a delete is not automated. `fractal journal show` prints the content and what recreating the object needs."
-                    .to_owned()
-            }
+            Self::Validation(error) => error.report(),
+            Self::PackageNotAllowed(error) => error.report(),
+            Self::Journal(error) => error.report(),
+            Self::ResponseInvalid(error) => error.report(),
+            Self::InactiveWrite(error) => error.report(),
+            Self::MetadataWrite(error) => error.report(),
+            Self::Activation(error) => error.report(),
+            Self::MetadataActivation(error) => error.report(),
+            Self::UnsupportedOperation { id, .. } => Report::new("undo_unsupported_operation")
+                .with_hint("Undoing a delete is not automated. `fractal journal show` prints the content and what recreating the object needs.")
+                .with_command(journal_show(id)),
             // Undoing this would leave the object with no active version at
             // all, which is a delete by another name.
-            Self::WouldDelete { .. } => {
-                "This was the object's first activation, so there is no earlier active version to restore. Delete it deliberately if that is what you want."
-                    .to_owned()
-            }
-            Self::Unresolved { .. } => {
-                "This entry was never resolved, so whether the operation landed is unknown. Read the object, then use --force if the before-image is what you want."
-                    .to_owned()
-            }
+            Self::WouldDelete { id, .. } => Report::new("undo_would_delete")
+                .with_hint("This was the object's first activation, so there is no earlier active version to restore. Delete it deliberately if that is what you want.")
+                .with_command(journal_show(id)),
+            Self::Unresolved { id, .. } => Report::new("undo_entry_unresolved")
+                .with_hint("This entry was never resolved, so whether the operation landed is unknown. Read the object, then use --force if the before-image is what you want.")
+                .with_command(journal_show(id)),
             // Redoing is not built yet, so say what the object holds rather
             // than pointing at a command that does not exist.
-            Self::AlreadyUndone { name, .. } => format!(
-                "{name} is already back at the version this entry replaced. Putting the activation back is a redo, which is not built yet: activate the object again, or use --force to run the undo a second time."
-            ),
-            Self::Ungated { .. } => {
-                "Without an after-image there is nothing to check the object against. Read it first, then use --force."
-                    .to_owned()
-            }
+            Self::AlreadyUndone { id, name } => Report::new("undo_already_undone")
+                .with_hint(format!("{name} is already back at the version this entry replaced. Putting the activation back is a redo, which is not built yet: activate the object again, or use --force to run the undo a second time."))
+                .with_command(journal_show(id)),
+            Self::Ungated { id } => Report::new("undo_no_after_image")
+                .with_hint("Without an after-image there is nothing to check the object against. Read it first, then use --force.")
+                .with_command(journal_show(id)),
             Self::Stale(staleness) => {
                 let streams = if staleness.moved.is_empty() {
                     String::new()
                 } else {
                     format!(" (changed: {})", staleness.moved.join(", "))
                 };
-                format!(
-                    "Something changed the object after the activation this entry recorded{streams}, so undoing it would discard that. The content it would have restored is at {}. Use --force to restore it anyway.",
-                    staleness.blob_path
-                )
+                Report::new("undo_stale")
+                    .with_hint(format!(
+                        "Something changed the object after the activation this entry recorded{streams}, so undoing it would discard that. The content it would have restored is at {}. Use --force to restore it anyway.",
+                        staleness.blob_path
+                    ))
+                    .with_command(journal_show(&staleness.id))
             }
-            Self::PendingWork { .. } => {
-                "You have pending changes on this object. Undoing writes the previous active version over them, and then restores the pending version this entry recorded, not yours. Activate or discard them first, or use --force."
-                    .to_owned()
-            }
-            Self::PendingWorkProbe { .. } => {
-                "SAP could not say whether this object has pending changes, so nothing was written."
-                    .to_owned()
-            }
-            Self::CurrentStateUnreadable { source, .. } => format!(
-                "Nothing was written. {}",
-                source.hint().unwrap_or_default()
-            ),
-            Self::CurrentSourceUnreadable { source, .. } => format!(
-                "Nothing was written. {}",
-                source.hint().unwrap_or_default()
-            ),
-            Self::ResponseInvalid(error) => return error.hint(),
-            Self::InactiveWrite(error) => return error.hint(),
-            Self::MetadataWrite(error) => return error.hint(),
-            Self::Activation(error) => return error.hint(),
-            Self::MetadataActivation(error) => return error.hint(),
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            // Read-only, every one: a suggestion must never be a mutation.
-            Self::UnsupportedOperation { id, .. }
-            | Self::Unresolved { id, .. }
-            | Self::Ungated { id }
-            | Self::AlreadyUndone { id, .. }
-            | Self::PendingWork { id, .. }
-            | Self::WouldDelete { id, .. } => Some(format!("fractal journal show {id}")),
-            Self::Stale(staleness) => Some(format!("fractal journal show {}", staleness.id)),
-            Self::PackageNotAllowed(error) => error.suggested_command(),
-            Self::InactiveWrite(error) => error.suggested_command(),
-            Self::MetadataWrite(error) => error.suggested_command(),
-            Self::Activation(error) => error.suggested_command(),
-            Self::MetadataActivation(error) => error.suggested_command(),
-            _ => None,
+            Self::PendingWork { id, .. } => Report::new("undo_pending_work")
+                .with_hint("You have pending changes on this object. Undoing writes the previous active version over them, and then restores the pending version this entry recorded, not yours. Activate or discard them first, or use --force.")
+                .with_command(journal_show(id)),
+            Self::PendingWorkProbe { source, .. } => source
+                .report()
+                .with_code("undo_pending_work_probe_failed")
+                .with_hint("SAP could not say whether this object has pending changes, so nothing was written."),
+            Self::CurrentStateUnreadable { source, .. } => source
+                .report()
+                .with_code("undo_current_state_unreadable")
+                .led_by("Nothing was written."),
+            Self::CurrentSourceUnreadable { source, .. } => source
+                .report()
+                .with_code("undo_current_state_unreadable")
+                .led_by("Nothing was written."),
         }
     }
 }
@@ -724,7 +667,7 @@ fn source_if_any(
 ) -> Result<Option<String>, UndoError> {
     match read {
         Ok(read) => Ok(Some(read.snapshot.source)),
-        Err(error) if error.sap_error().is_some_and(SapClientError::is_not_found) => Ok(None),
+        Err(error) if error.is_not_found() => Ok(None),
         Err(source) => Err(UndoError::CurrentSourceUnreadable {
             name: identity.name.clone(),
             source: Box::new(source),

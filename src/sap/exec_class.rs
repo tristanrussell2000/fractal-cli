@@ -16,7 +16,7 @@ use super::{
     staged_work::StagedEditPolicy,
 };
 use crate::config::{EditPolicy, TEMPORARY_PACKAGE};
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::source_change::same_source;
 
 const NAME_PREFIX: &str = "ZCL_FRACTAL_EXEC_";
@@ -43,37 +43,17 @@ pub enum ExecClassError {
     ReadBack(Box<ObjectSourceError>),
 }
 
-impl ReportableError for ExecClassError {
-    fn code(&self) -> &'static str {
+impl Reports for ExecClassError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Create(error) => error.code(),
-            Self::Write(error) => error.code(),
-            Self::Activate(error) => error.code(),
-            Self::Run(error) => error.code(),
-            Self::Session(_) => "exec_class_session_failed",
-            Self::ReadBack(error) => error.code(),
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::Create(error) => error.status(),
-            Self::Write(error) => error.status(),
-            Self::Activate(error) => error.status(),
-            Self::Run(error) => error.status(),
-            Self::Session(error) => sap_http_status(Some(error)),
-            Self::ReadBack(error) => error.status(),
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::Create(error) => error.hint(),
-            Self::Write(error) => error.hint(),
-            Self::Activate(error) => error.hint(),
-            Self::Run(error) => error.hint(),
-            Self::Session(error) => error.hint(),
-            Self::ReadBack(error) => error.hint(),
+            // These suggest reading or checking the generated class, which the
+            // caller never named.
+            Self::Create(error) => error.report().without_command(),
+            Self::Write(error) => error.report().without_command(),
+            Self::Activate(error) => error.report().without_command(),
+            Self::ReadBack(error) => error.report().without_command(),
+            Self::Run(error) => error.report(),
+            Self::Session(error) => error.report().with_code("exec_class_session_failed"),
         }
     }
 }
@@ -237,6 +217,26 @@ async fn active_source_matches(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_executor_class_is_not_suggested_to_the_caller() {
+        let error = AdtObjectCreationError::Verification {
+            identity: Box::new(crate::sap::adt_object_identity::AdtObjectIdentity {
+                object_type: crate::sap::object_family::AdtObjectFamily::Source(
+                    EditableAdtObjectType::Class,
+                ),
+                name: executor_class_name("developer"),
+                object_uri: "/sap/bc/adt/oo/classes/zcl_fractal_exec_developer".to_owned(),
+                source_uri: None,
+            }),
+            source: SapClientError::Network {
+                url: "https://sap.example".to_owned(),
+                message: "timed out".to_owned(),
+            },
+        };
+        assert!(error.suggested_command().is_some());
+        assert_eq!(ExecClassError::from(error).suggested_command(), None);
+    }
 
     #[test]
     fn names_the_class_after_the_user() {

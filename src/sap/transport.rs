@@ -15,7 +15,7 @@ use super::{
     find_attribute_value, find_children, find_non_empty_attribute,
 };
 use crate::{
-    reportable_error::{ReportableError, sap_http_status},
+    reportable_error::{Report, ReportableError, Reports},
     suggested_command,
 };
 
@@ -184,41 +184,21 @@ pub enum TransportShowError {
     NoRequest { number: String },
 }
 
-impl ReportableError for TransportShowError {
-    fn code(&self) -> &'static str {
+impl Reports for TransportShowError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::BlankNumber => "blank_transport_number",
-            Self::NotFound { .. } => "transport_not_found",
-            Self::Request { .. } => "transport_request_failed",
-            Self::Parse(_) | Self::NoRequest { .. } => "transport_response_invalid",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(match self {
-            Self::Request { source, .. } => Some(source),
-            _ => None,
-        })
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::BlankNumber => "Pass the request number, such as ABCK900001.".to_owned(),
-            Self::NotFound { .. } => {
-                "No request or task with that number exists on this system. Check the number, or list your own requests."
-                    .to_owned()
-            }
-            Self::Request { source, .. } => return source.hint(),
-            Self::Parse(_) | Self::NoRequest { .. } => {
-                "The SAP transport response did not match the expected ADT XML.".to_owned()
-            }
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::BlankNumber | Self::NotFound { .. } => Some(suggested_command::transport_list()),
-            _ => None,
+            Self::BlankNumber => Report::new("blank_transport_number")
+                .with_hint("Pass the request number, such as ABCK900001.")
+                .with_command(suggested_command::transport_list()),
+            Self::NotFound { .. } => Report::new("transport_not_found")
+                .with_hint("No request or task with that number exists on this system. Check the number, or list your own requests.")
+                .with_command(suggested_command::transport_list()),
+            Self::Request { source, .. } => source
+                .report()
+                .with_code("transport_request_failed"),
+            Self::Parse(_)
+            | Self::NoRequest { .. } => Report::new("transport_response_invalid")
+                .with_hint("The SAP transport response did not match the expected ADT XML."),
         }
     }
 }
@@ -378,27 +358,12 @@ pub enum TransportListError {
     Parse(#[source] roxmltree::Error),
 }
 
-impl ReportableError for TransportListError {
-    fn code(&self) -> &'static str {
+impl Reports for TransportListError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Request(_) => "transport_request_failed",
-            Self::Parse(_) => "transport_response_invalid",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(match self {
-            Self::Request(error) => Some(error),
-            Self::Parse(_) => None,
-        })
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::Request(error) => error.hint(),
-            Self::Parse(_) => Some(
-                "The SAP transport organizer response did not match the expected ADT XML."
-                    .to_owned(),
+            Self::Request(error) => error.report().with_code("transport_request_failed"),
+            Self::Parse(_) => Report::new("transport_response_invalid").with_hint(
+                "The SAP transport organizer response did not match the expected ADT XML.",
             ),
         }
     }
@@ -434,68 +399,39 @@ pub enum TransportCreateError {
     UnidentifiedRequest { candidates: Vec<String> },
 }
 
-impl TransportCreateError {
-    /// Whether a request exists despite this failure.
-    ///
-    /// The two post-creation failures must not read as "nothing happened":
-    /// retrying either one mints a second request and leaves the first behind.
-    const fn request_exists(&self) -> bool {
-        matches!(self, Self::Unverified(_) | Self::UnidentifiedRequest { .. })
-    }
-}
-
-impl ReportableError for TransportCreateError {
-    fn code(&self) -> &'static str {
+impl Reports for TransportCreateError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::BlankDescription => "blank_transport_description",
-            Self::BlankPackage => "blank_transport_package",
-            Self::Precheck(_) => "transport_create_precheck_failed",
-            Self::Request(_) => "transport_create_failed",
-            Self::Unverified(_) => "transport_create_unverified",
-            Self::UnidentifiedRequest { .. } => "transport_create_number_unknown",
+            Self::BlankDescription => Report::new("blank_transport_description").with_hint(
+                "Pass --description with a short summary; SAP stores it as the request text.",
+            ),
+            Self::BlankPackage => Report::new("blank_transport_package")
+                .with_hint("Pass --package: SAP uses the package's transport layer to decide the target system, and refuses without one."),
+            Self::Precheck(error) => error
+                .report()
+                .with_code("transport_create_precheck_failed")
+                .led_by("No request was created."),
+            Self::Request(error) => error
+                .report()
+                .with_code("transport_create_failed")
+                .led_by("No request was created."),
+            // Neither of these may read as "nothing happened": retrying mints a
+            // second request and leaves the first behind.
+            Self::Unverified(error) => error
+                .report()
+                .with_code("transport_create_unverified")
+                .led_by("The request exists — do not create another, or you will leave an orphan behind. List your requests to find it.")
+                .with_command(suggested_command::transport_list()),
+            Self::UnidentifiedRequest { candidates } => {
+                Report::new("transport_create_number_unknown")
+                    .with_hint(format!(
+                        "The request exists — do not create another. {} List your requests and use the one you meant.",
+                        describe_candidates(candidates)
+                    ))
+                    .with_command(suggested_command::transport_list())
+            }
         }
     }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::Precheck(error) | Self::Unverified(error) => error.status(),
-            Self::Request(error) => sap_http_status(Some(error)),
-            _ => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::BlankDescription => {
-                "Pass --description with a short summary; SAP stores it as the request text."
-                    .to_owned()
-            }
-            Self::BlankPackage => {
-                "Pass --package: SAP uses the package's transport layer to decide the target system, and refuses without one."
-                    .to_owned()
-            }
-            Self::Precheck(error) => return Some(nothing_created(error.hint())),
-            Self::Request(error) => return Some(nothing_created(error.hint())),
-            Self::Unverified(error) => format!(
-                "The request exists — do not create another, or you will leave an orphan behind. List your requests to find it. {}",
-                error.hint().unwrap_or_default()
-            ),
-            Self::UnidentifiedRequest { candidates } => format!(
-                "The request exists — do not create another. {} List your requests and use the one you meant.",
-                describe_candidates(candidates)
-            ),
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        self.request_exists()
-            .then(suggested_command::transport_list)
-    }
-}
-
-/// States plainly that nothing exists yet, before whatever advice applies.
-fn nothing_created(cause: Option<String>) -> String {
-    format!("No request was created. {}", cause.unwrap_or_default())
 }
 
 /// What the number-diff saw, so the caller can finish the identification by

@@ -246,7 +246,7 @@ async fn preserves_sap_failures_from_the_checkrun_request() {
     );
     assert_eq!(error.code(), "edit_source_check_failed");
     assert!(error.to_string().contains("Check authorization missing"));
-    assert!(error.sap_error().is_some());
+    assert_eq!(error.status(), Some(403));
     server.verify().await;
 }
 

@@ -14,7 +14,7 @@ use crate::journal::JournalError;
 use crate::journal::blobs::BlobStore;
 use crate::journal::entry::{EntryRecord, JournalEntry, RecordedRow, RowOperation, RowWrite};
 use crate::journal::recorder::Journal;
-use crate::reportable_error::ReportableError;
+use crate::reportable_error::{Report, ReportableError, Reports};
 
 impl From<TableWriteRunError> for TableUndoError {
     fn from(error: TableWriteRunError) -> Self {
@@ -112,57 +112,36 @@ pub enum TableUndoError {
     Journal(#[from] JournalError),
 }
 
-impl ReportableError for TableUndoError {
-    fn code(&self) -> &'static str {
+impl Reports for TableUndoError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::NotATableWrite { .. } => "undo_not_a_table_write",
-            Self::NotOneRow { .. } => "undo_row_count_unsupported",
-            Self::NoBeforeImage { .. } => "undo_no_before_image",
-            Self::BeforeImageUnreadable { .. } => "undo_before_image_invalid",
-            Self::Unresolved { .. } => "undo_entry_unresolved",
-            Self::AlreadyUndone { .. } => "undo_already_undone",
-            Self::Diverged(_) => "undo_row_diverged",
-            Self::Write(error) => error.code(),
-            Self::Journal(error) => error.code(),
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        match self {
-            Self::Write(error) => error.status(),
-            Self::Journal(error) => error.status(),
-            _ => None,
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::NotATableWrite { .. } => {
-                "`fractal undo` reverses a table write only for an entry that records one."
-                    .to_owned()
-            }
-            Self::NoBeforeImage { .. } | Self::BeforeImageUnreadable { .. } => {
-                "Restoring a deleted row needs the row. `fractal journal show` prints what the \
-                 entry still holds."
-                    .to_owned()
-            }
-            Self::NotOneRow { .. } => {
+            Self::NotATableWrite { .. } => Report::new("undo_not_a_table_write").with_hint(
+                "`fractal undo` reverses a table write only for an entry that records one.",
+            ),
+            Self::NotOneRow { .. } => Report::new("undo_row_count_unsupported").with_hint(
                 "Reversing part of a recorded change and reporting success would be worse than \
-                 refusing. `fractal journal show` prints every row the entry holds."
-                    .to_owned()
-            }
-            Self::Unresolved { .. } => {
-                "Only a write that is recorded as having succeeded can be reversed.".to_owned()
-            }
-            Self::AlreadyUndone { .. } => "The row is already back the way it was.".to_owned(),
-            Self::Diverged(_) => {
+                 refusing. `fractal journal show` prints every row the entry holds.",
+            ),
+            Self::NoBeforeImage { .. } => Report::new("undo_no_before_image").with_hint(
+                "Restoring a deleted row needs the row. `fractal journal show` prints what the \
+                 entry still holds.",
+            ),
+            Self::BeforeImageUnreadable { .. } => Report::new("undo_before_image_invalid")
+                .with_hint(
+                    "Restoring a deleted row needs the row. `fractal journal show` prints what the \
+                 entry still holds.",
+                ),
+            Self::Unresolved { .. } => Report::new("undo_entry_unresolved")
+                .with_hint("Only a write that is recorded as having succeeded can be reversed."),
+            Self::AlreadyUndone { .. } => Report::new("undo_already_undone")
+                .with_hint("The row is already back the way it was."),
+            Self::Diverged(_) => Report::new("undo_row_diverged").with_hint(
                 "Somebody changed the row after this write, so reversing it now would discard \
-                 their change. Read the row, decide what it should hold, and set it explicitly."
-                    .to_owned()
-            }
-            Self::Write(error) => error.hint()?,
-            Self::Journal(error) => error.hint()?,
-        })
+                 their change. Read the row, decide what it should hold, and set it explicitly.",
+            ),
+            Self::Write(error) => error.report(),
+            Self::Journal(error) => error.report(),
+        }
     }
 }
 

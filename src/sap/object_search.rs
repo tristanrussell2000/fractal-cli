@@ -10,7 +10,7 @@ use super::{
     non_empty_attribute,
     repository_kind::{AdtObjectType, RepositoryKind},
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::{config::Profile, pattern::glob_matches};
 
 const SEARCH_PATH: &str = "/sap/bc/adt/repository/informationsystem/search";
@@ -29,47 +29,16 @@ pub enum ObjectSearchError {
     Aggregation(String),
 }
 
-impl ObjectSearchError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for ObjectSearchError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-impl ReportableError for ObjectSearchError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Sap(error) => error.code(),
-            Self::InvalidQuery(_) => "invalid_search_query",
-            Self::Parse(error) => error.code(),
-            Self::Aggregation(_) => "search_aggregation_error",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Sap(error) => error.hint()?,
-            Self::InvalidQuery(_) => "Provide a non-empty object search query.".to_owned(),
-            Self::Parse(error) => error.hint()?,
-            Self::Aggregation(_) => {
-                "Retry the search; if it persists, inspect the underlying SAP request failures."
-                    .to_owned()
-            }
-        })
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
-            Self::Sap(error) => error.suggested_command(),
-            _ => None,
+            Self::Sap(error) => error.report(),
+            Self::InvalidQuery(_) => Report::new("invalid_search_query")
+                .with_hint("Provide a non-empty object search query."),
+            Self::Parse(error) => error.report(),
+            Self::Aggregation(_) => Report::new("search_aggregation_error").with_hint(
+                "Retry the search; if it persists, inspect the underlying SAP request failures.",
+            ),
         }
     }
 }

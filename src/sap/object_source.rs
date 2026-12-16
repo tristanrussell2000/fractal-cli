@@ -17,7 +17,7 @@ use super::{
     find_attribute_value, find_non_empty_attribute,
     metadata_document::{declared_version, document_version, strip_navigation_links},
 };
-use crate::reportable_error::{ReportableError, sap_http_status};
+use crate::reportable_error::{Report, ReportableError, Reports};
 use crate::source_change::source_sha256;
 use crate::suggested_command;
 
@@ -46,71 +46,24 @@ pub enum ObjectSourceError {
     UnknownInclude { uri: String },
 }
 
-impl ObjectSourceError {
-    #[must_use]
-    pub const fn sap_error(&self) -> Option<&SapClientError> {
+impl Reports for ObjectSourceError {
+    fn to_report(&self) -> Report {
         match self {
-            Self::Sap(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
-impl ReportableError for ObjectSourceError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Sap(error) => error.code(),
-            Self::Uri(error) => error.code(),
-            Self::NoSourceForKind { .. } => "no_source_for_kind",
-            Self::Encoding(_) => "source_encoding_error",
-            Self::Parse(error) => error.code(),
-            Self::IncludeOnNonClass { .. } => "include_not_a_class",
-            Self::ConflictingInclude { .. } => "include_conflict",
-            Self::UnknownInclude { .. } => "unknown_class_include",
-        }
-    }
-
-    fn status(&self) -> Option<u16> {
-        sap_http_status(self.sap_error())
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Sap(error) => error.hint()?,
-            Self::Uri(error) => error.hint()?,
-            Self::NoSourceForKind { .. } => {
-                "Use `fractal object xml` to retrieve metadata for this object.".to_owned()
-            }
-            Self::Encoding(_) => {
-                "The source response could not be converted into a safe UTF-8 page; retry without paging or report the object URI."
-                    .to_owned()
-            }
-            Self::Parse(error) => error.hint()?,
-            Self::IncludeOnNonClass { .. } => {
-                "Drop --include: an object other than a class has a single source.".to_owned()
-            }
-            Self::ConflictingInclude { .. } => {
-                "Pass the class URI with --include, or the include's URI alone.".to_owned()
-            }
-            Self::UnknownInclude { .. } => {
-                "Class includes are main, definitions, implementations, macros and testclasses."
-                    .to_owned()
-            }
-        })
-    }
-
-    /// A read-only command that diagnoses this failure, if one exists.
-    fn suggested_command(&self) -> Option<String> {
-        match self {
+            Self::Sap(error) => error.report(),
+            Self::Uri(error) => error.report(),
             // The object exists but has no source view; its metadata does.
-            Self::NoSourceForKind { uri, .. } => Some(suggested_command::object_xml(uri)),
-            Self::Sap(error) => error.suggested_command(),
-            Self::Uri(_)
-            | Self::Encoding(_)
-            | Self::Parse(_)
-            | Self::IncludeOnNonClass { .. }
-            | Self::ConflictingInclude { .. }
-            | Self::UnknownInclude { .. } => None,
+            Self::NoSourceForKind { uri, .. } => Report::new("no_source_for_kind")
+                .with_hint("Use `fractal object xml` to retrieve metadata for this object.")
+                .with_command(suggested_command::object_xml(uri)),
+            Self::Encoding(_) => Report::new("source_encoding_error")
+                .with_hint("The source response could not be converted into a safe UTF-8 page; retry without paging or report the object URI."),
+            Self::Parse(error) => error.report(),
+            Self::IncludeOnNonClass { .. } => Report::new("include_not_a_class")
+                .with_hint("Drop --include: an object other than a class has a single source."),
+            Self::ConflictingInclude { .. } => Report::new("include_conflict")
+                .with_hint("Pass the class URI with --include, or the include's URI alone."),
+            Self::UnknownInclude { .. } => Report::new("unknown_class_include")
+                .with_hint("Class includes are main, definitions, implementations, macros and testclasses."),
         }
     }
 }
