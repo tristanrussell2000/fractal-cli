@@ -29,7 +29,7 @@ use super::{
     staged_work::{StagedInclude, read_staged_by_anyone},
     worklist::{AdtInactiveSourceProbeError, Worklist, probe_inactive_adt_source, read_worklist},
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdtSourceActivationRequest {
@@ -163,8 +163,8 @@ fn may_have_activated(identity: &EditableAdtSourceIdentity, unread: Report) -> R
         .with_command(read)
 }
 
-impl Reports for AdtSourceActivationError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtSourceActivationError {
+    fn report(&self) -> Report {
         match self {
             Self::Validation(error @ AdtEditTargetValidationError::InvalidTransport(_)) => {
                 error.report().with_hint("Use a parent transport request containing 1-20 ASCII letters or digits, for example AB1K900575.")

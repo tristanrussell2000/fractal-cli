@@ -14,7 +14,7 @@ use crate::journal::JournalError;
 use crate::journal::blobs::BlobStore;
 use crate::journal::entry::{EntryRecord, JournalEntry, RecordedRow, RowOperation, RowWrite};
 use crate::journal::recorder::Journal;
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 impl From<TableWriteRunError> for TableUndoError {
     fn from(error: TableWriteRunError) -> Self {
@@ -112,8 +112,8 @@ pub enum TableUndoError {
     Journal(#[from] JournalError),
 }
 
-impl Reports for TableUndoError {
-    fn to_report(&self) -> Report {
+impl ReportableError for TableUndoError {
+    fn report(&self) -> Report {
         match self {
             Self::NotATableWrite { .. } => Report::new("undo_not_a_table_write").with_hint(
                 "`fractal undo` reverses a table write only for an entry that records one.",

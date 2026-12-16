@@ -16,7 +16,7 @@ use super::{
     staged_work::StagedEditPolicy,
 };
 use crate::config::{EditPolicy, TEMPORARY_PACKAGE};
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::source_change::same_source;
 
 const NAME_PREFIX: &str = "ZCL_FRACTAL_EXEC_";
@@ -43,8 +43,8 @@ pub enum ExecClassError {
     ReadBack(Box<ObjectSourceError>),
 }
 
-impl Reports for ExecClassError {
-    fn to_report(&self) -> Report {
+impl ReportableError for ExecClassError {
+    fn report(&self) -> Report {
         match self {
             // These suggest reading or checking the generated class, which the
             // caller never named.

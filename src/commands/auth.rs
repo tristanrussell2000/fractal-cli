@@ -4,7 +4,7 @@ use std::io::{BufRead, IsTerminal, Read, Write};
 use serde::Serialize;
 use thiserror::Error;
 
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 
 use crate::cli::{AuthPasswordArgs, AuthSetArgs, LoginArgs, ProfileArgs};
 use crate::output::{OutputFormat, print_json};
@@ -58,65 +58,39 @@ pub enum AuthCommandError {
 }
 
 impl ReportableError for AuthCommandError {
-    fn code(&self) -> &'static str {
+    fn report(&self) -> Report {
         match self {
-            Self::ProfileNotFound(_) => "profile_not_found",
-            Self::ConfigWriteAfterCredentialRemoval(_) => {
-                "config_write_error_after_credential_removal"
-            }
-            Self::PasswordStdin(_) => "password_stdin_error",
-            Self::MissingValue { .. } => "missing_profile_value",
-            Self::Prompt { .. } => "prompt_read_error",
-            Self::PasswordPrompt(_) => "password_prompt_error",
-            Self::EmptyPassword => "empty_password",
-            Self::PasswordFromCommand(_) => "password_from_command",
-            Self::ConfigWrite(_) => "config_write_error",
-            Self::CredentialStoreAfterConfigSave { .. } => {
-                "credential_store_error_after_config_save"
-            }
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
-            Self::ProfileNotFound(_) => {
-                Some("Run `fractal auth list` to see configured profiles.".to_owned())
-            }
-            Self::ConfigWriteAfterCredentialRemoval(_) => Some(
-                "Retry `fractal auth remove` for this profile; credential deletion is idempotent."
-                    .to_owned(),
-            ),
-            Self::PasswordStdin(_) => Some(
-                "Provide the password through stdin or omit --password-stdin to use the secure prompt."
-                    .to_owned(),
-            ),
-            Self::MissingValue { flag, .. } => Some(format!(
-                "Pass {flag}, or run `fractal auth login` in an interactive terminal to be asked for it."
-            )),
-            Self::Prompt { .. } => Some(
-                "Pass every value as a flag instead; prompting needs a terminal to read from."
-                    .to_owned(),
-            ),
-            Self::PasswordPrompt(_) => None,
-            Self::EmptyPassword => Some(
-                "Provide a non-empty password through the secure prompt or --password-stdin."
-                    .to_owned(),
-            ),
-            Self::PasswordFromCommand(_) => Some(
-                "Change the password wherever the command reads it, or run `fractal auth login` without --password-command to have Fractal store one."
-                    .to_owned(),
-            ),
-            Self::ConfigWrite(_) => {
-                Some("Check that Fractal's application config directory is writable.".to_owned())
-            }
+            Self::ProfileNotFound(_) => Report::new("profile_not_found")
+                .with_hint("Run `fractal auth list` to see configured profiles."),
+            Self::ConfigWriteAfterCredentialRemoval(error) => error
+                .report()
+                .with_code("config_write_error_after_credential_removal")
+                .with_hint("Retry `fractal auth remove` for this profile; credential deletion is idempotent."),
+            Self::PasswordStdin(_) => Report::new("password_stdin_error")
+                .with_hint("Provide the password through stdin or omit --password-stdin to use the secure prompt."),
+            Self::MissingValue { flag, .. } => Report::new("missing_profile_value")
+                .with_hint(format!(
+                    "Pass {flag}, or run `fractal auth login` in an interactive terminal to be asked for it."
+                )),
+            Self::Prompt { .. } => Report::new("prompt_read_error")
+                .with_hint("Pass every value as a flag instead; prompting needs a terminal to read from."),
+            Self::PasswordPrompt(_) => Report::new("password_prompt_error"),
+            Self::EmptyPassword => Report::new("empty_password")
+                .with_hint("Provide a non-empty password through the secure prompt or --password-stdin."),
+            Self::PasswordFromCommand(_) => Report::new("password_from_command")
+                .with_hint("Change the password wherever the command reads it, or run `fractal auth login` without --password-command to have Fractal store one."),
+            Self::ConfigWrite(error) => error
+                .report()
+                .with_code("config_write_error")
+                .with_hint("Check that Fractal's application config directory is writable."),
             // The inner error knows why the store refused and what to do
             // instead. Replacing that with "retry" would send the caller round
             // a loop that fails identically — which is what it used to do on a
             // machine with no working keychain.
-            Self::CredentialStoreAfterConfigSave { profile, source } => Some(format!(
-                "The profile '{profile}' is saved; only the password was not stored. {}",
-                source.hint().unwrap_or_default()
-            )),
+            Self::CredentialStoreAfterConfigSave { profile, source, .. } => source
+                .report()
+                .with_code("credential_store_error_after_config_save")
+                .led_by(&format!("The profile '{profile}' is saved; only the password was not stored.")),
         }
     }
 }

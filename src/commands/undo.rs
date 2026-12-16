@@ -19,7 +19,7 @@ use fractal::journal::entry::{ActivationUndoStep, EntryRecord, JournalEntry};
 use fractal::journal::paths;
 use fractal::journal::recorder::Journal;
 use fractal::journal::store::EntryStore;
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::client::SapClient;
 use fractal::sap::message_class::{Message, MessageUndoRequest, undo_messages};
 use fractal::sap::object_family::AdtObjectFamily;
@@ -28,6 +28,7 @@ use fractal::sap::table_undo::{plan_table_undo, undo_table_write};
 use fractal::sap::undo::{
     StreamUndo, UndoOutcome, UndoPlan, plan_activation_undo, undo_activation,
 };
+use fractal::suggested_command;
 
 /// What one `fractal undo` produced.
 ///
@@ -370,19 +371,10 @@ impl std::fmt::Display for NothingSelected {
 impl std::error::Error for NothingSelected {}
 
 impl ReportableError for NothingSelected {
-    fn code(&self) -> &'static str {
-        "undo_no_target"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "Name what to undo: --entry <id>, or --type and --name for that object's most recent recorded activation."
-                .to_owned(),
-        )
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        Some("fractal journal list".to_owned())
+    fn report(&self) -> Report {
+        Report::new("undo_no_target")
+            .with_hint("Name what to undo: --entry <id>, or --type and --name for that object's most recent recorded activation.")
+            .with_command(suggested_command::journal_list(None))
     }
 }
 
@@ -405,22 +397,10 @@ impl std::fmt::Display for NoEntryForObject {
 impl std::error::Error for NoEntryForObject {}
 
 impl ReportableError for NoEntryForObject {
-    fn code(&self) -> &'static str {
-        "undo_no_entry_for_object"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "The journal holds nothing for this object on the selected profile's system. Only operations Fractal performed are recorded."
-                .to_owned(),
-        )
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        Some(format!(
-            "fractal journal list --type {} --name {}",
-            self.object_type, self.name
-        ))
+    fn report(&self) -> Report {
+        Report::new("undo_no_entry_for_object")
+            .with_hint("The journal holds nothing for this object on the selected profile's system. Only operations Fractal performed are recorded.")
+            .with_command(suggested_command::journal_list(Some((self.object_type, &self.name))))
     }
 }
 

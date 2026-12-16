@@ -38,7 +38,12 @@ pub mod unit_test;
 mod tabular;
 
 use crate::reported::Reported;
-use fractal::{config, credentials, sap::client::SapClient, sap::staged_work::StagedEditPolicy};
+use fractal::{
+    config, credentials,
+    reportable_error::{Report, ReportableError},
+    sap::client::SapClient,
+    sap::staged_work::StagedEditPolicy,
+};
 
 /// What a write should do about an edit somebody else has staged.
 pub fn staged_edit_policy(force: bool, username: &str) -> StagedEditPolicy {
@@ -96,22 +101,16 @@ pub fn parse_object_spec(spec: &str) -> Result<(String, String), ObjectSpecError
 #[error("'{0}' is not TYPE:NAME")]
 pub struct ObjectSpecError(pub(crate) String);
 
-impl fractal::reportable_error::ReportableError for ObjectSpecError {
-    fn code(&self) -> &'static str {
-        "invalid_object_spec"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "Write each --object as the type, a colon, and the name, with no spaces: --object DDLS:ZRAP_R_TRAVEL --object DDLS:ZRAP_R_BOOKING."
-                .to_owned(),
-        )
+impl ReportableError for ObjectSpecError {
+    fn report(&self) -> Report {
+        Report::new("invalid_object_spec")
+            .with_hint("Write each --object as the type, a colon, and the name, with no spaces: --object DDLS:ZRAP_R_TRAVEL --object DDLS:ZRAP_R_BOOKING.")
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_object_spec;
+    use super::{ReportableError, parse_object_spec};
 
     #[test]
     fn a_namespaced_name_keeps_its_slashes() {
@@ -125,12 +124,8 @@ mod tests {
     fn a_malformed_object_says_how_to_write_it() {
         for bad in ["ZSAMPLE_PARENT", "DDLS:", ":ZSAMPLE", "DDLS ZSAMPLE"] {
             let error = parse_object_spec(bad).unwrap_err();
-            assert_eq!(
-                fractal::reportable_error::ReportableError::code(&error),
-                "invalid_object_spec",
-                "{bad}"
-            );
-            let hint = fractal::reportable_error::ReportableError::hint(&error).unwrap();
+            assert_eq!(error.code(), "invalid_object_spec", "{bad}");
+            let hint = error.hint().unwrap();
             assert!(hint.contains("--object DDLS:ZRAP_R_TRAVEL"), "{hint}");
         }
     }

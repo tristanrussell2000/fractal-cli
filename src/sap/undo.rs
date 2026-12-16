@@ -58,8 +58,9 @@ use crate::journal::entry::{
     RecordedObject, Stream,
 };
 use crate::journal::recorder::Journal;
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::source_change::{SourceChangePlanError, source_sha256};
+use crate::suggested_command;
 
 /// What undoing one stream involves.
 ///
@@ -232,12 +233,8 @@ pub enum UndoError {
     MetadataActivation(Box<MetadataObjectActivationError>),
 }
 
-fn journal_show(id: &str) -> String {
-    format!("fractal journal show {id}")
-}
-
-impl Reports for UndoError {
-    fn to_report(&self) -> Report {
+impl ReportableError for UndoError {
+    fn report(&self) -> Report {
         match self {
             Self::Validation(error) => error.report(),
             Self::PackageNotAllowed(error) => error.report(),
@@ -249,23 +246,23 @@ impl Reports for UndoError {
             Self::MetadataActivation(error) => error.report(),
             Self::UnsupportedOperation { id, .. } => Report::new("undo_unsupported_operation")
                 .with_hint("Undoing a delete is not automated. `fractal journal show` prints the content and what recreating the object needs.")
-                .with_command(journal_show(id)),
+                .with_command(suggested_command::journal_show(id)),
             // Undoing this would leave the object with no active version at
             // all, which is a delete by another name.
             Self::WouldDelete { id, .. } => Report::new("undo_would_delete")
                 .with_hint("This was the object's first activation, so there is no earlier active version to restore. Delete it deliberately if that is what you want.")
-                .with_command(journal_show(id)),
+                .with_command(suggested_command::journal_show(id)),
             Self::Unresolved { id, .. } => Report::new("undo_entry_unresolved")
                 .with_hint("This entry was never resolved, so whether the operation landed is unknown. Read the object, then use --force if the before-image is what you want.")
-                .with_command(journal_show(id)),
+                .with_command(suggested_command::journal_show(id)),
             // Redoing is not built yet, so say what the object holds rather
             // than pointing at a command that does not exist.
             Self::AlreadyUndone { id, name } => Report::new("undo_already_undone")
                 .with_hint(format!("{name} is already back at the version this entry replaced. Putting the activation back is a redo, which is not built yet: activate the object again, or use --force to run the undo a second time."))
-                .with_command(journal_show(id)),
+                .with_command(suggested_command::journal_show(id)),
             Self::Ungated { id } => Report::new("undo_no_after_image")
                 .with_hint("Without an after-image there is nothing to check the object against. Read it first, then use --force.")
-                .with_command(journal_show(id)),
+                .with_command(suggested_command::journal_show(id)),
             Self::Stale(staleness) => {
                 let streams = if staleness.moved.is_empty() {
                     String::new()
@@ -277,11 +274,11 @@ impl Reports for UndoError {
                         "Something changed the object after the activation this entry recorded{streams}, so undoing it would discard that. The content it would have restored is at {}. Use --force to restore it anyway.",
                         staleness.blob_path
                     ))
-                    .with_command(journal_show(&staleness.id))
+                    .with_command(suggested_command::journal_show(&staleness.id))
             }
             Self::PendingWork { id, .. } => Report::new("undo_pending_work")
                 .with_hint("You have pending changes on this object. Undoing writes the previous active version over them, and then restores the pending version this entry recorded, not yours. Activate or discard them first, or use --force.")
-                .with_command(journal_show(id)),
+                .with_command(suggested_command::journal_show(id)),
             Self::PendingWorkProbe { source, .. } => source
                 .report()
                 .with_code("undo_pending_work_probe_failed")

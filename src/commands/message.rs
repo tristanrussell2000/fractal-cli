@@ -10,7 +10,7 @@ use crate::{
     reported::Reported,
 };
 use fractal::journal::recorder::Journal;
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::message_class::{
     ListedMessage, MessageChange, MessageClassListing, MessageSetResult, list_messages,
     set_messages,
@@ -44,15 +44,8 @@ pub struct MalformedMessageArgument {
 }
 
 impl ReportableError for MalformedMessageArgument {
-    fn code(&self) -> &'static str {
-        "message_argument_malformed"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "Write --message 012='Text with &1' and --self-explanatory 012=false; quote the text for the shell."
-                .to_owned(),
-        )
+    fn report(&self) -> Report {
+        Report::new("message_argument_malformed").with_hint("Write --message 012='Text with &1' and --self-explanatory 012=false; quote the text for the shell.")
     }
 }
 

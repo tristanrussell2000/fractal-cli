@@ -3,7 +3,7 @@ use std::{fmt::Write as _, io::Read};
 use serde::Serialize;
 use thiserror::Error;
 
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 
 use super::{
     dry_run::{ToWrite, announce},
@@ -124,25 +124,15 @@ pub enum SourceInputError {
 }
 
 impl ReportableError for SourceInputError {
-    fn code(&self) -> &'static str {
+    fn report(&self) -> Report {
         match self {
-            Self::Stdin(_) => "source_stdin_read_error",
-            Self::File { .. } => "source_file_read_error",
+            Self::Stdin(_) => Report::new("source_stdin_read_error").with_hint(
+                "Pipe complete UTF-8 source into the command, or pass --source-file <path>.",
+            ),
+            Self::File { .. } => Report::new("source_file_read_error").with_hint(
+                "Pass the path to a readable UTF-8 source file, or use --source-file - for stdin.",
+            ),
         }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            match self {
-                Self::Stdin(_) => {
-                    "Pipe complete UTF-8 source into the command, or pass --source-file <path>."
-                }
-                Self::File { .. } => {
-                    "Pass the path to a readable UTF-8 source file, or use --source-file - for stdin."
-                }
-            }
-            .to_owned(),
-        )
     }
 }
 

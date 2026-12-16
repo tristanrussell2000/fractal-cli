@@ -26,7 +26,7 @@ use super::{
 };
 use crate::config::{EditPolicy, TEMPORARY_PACKAGE};
 use crate::pattern::glob_matches;
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::suggested_command;
 
 /// A refusal, or a failure to establish where an object lives.
@@ -54,8 +54,8 @@ pub enum PackageAuthorizationError {
     },
 }
 
-impl Reports for PackageAuthorizationError {
-    fn to_report(&self) -> Report {
+impl ReportableError for PackageAuthorizationError {
+    fn report(&self) -> Report {
         match self {
             // Nothing to suggest: the remedy is `fractal auth set`, which
             // changes configuration, and a suggested command may be run

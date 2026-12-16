@@ -47,7 +47,7 @@ use super::{
     find_attribute_value, find_children,
     repository_kind::RepositoryKind,
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 const TESTRUNS_PATH: &str = "/sap/bc/adt/abapunit/testruns";
 const RUN_CONFIGURATION: &str = "application/vnd.sap.adt.abapunit.testruns.config.v4+xml";
@@ -294,8 +294,8 @@ pub enum UnitTestError {
     ResultInvalid(String),
 }
 
-impl Reports for UnitTestError {
-    fn to_report(&self) -> Report {
+impl ReportableError for UnitTestError {
+    fn report(&self) -> Report {
         match self {
             Self::InvalidTarget(_) => {
                 Report::new("unit_test_invalid_target").with_hint("No tests were run.")

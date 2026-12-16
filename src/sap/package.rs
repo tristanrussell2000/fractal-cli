@@ -8,7 +8,7 @@ use super::{
     non_empty_attribute,
     repository_kind::{AdtObjectType, RepositoryKind},
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 #[derive(Debug, Error)]
 pub enum PackageError {
@@ -20,8 +20,8 @@ pub enum PackageError {
     NotFound(String),
 }
 
-impl Reports for PackageError {
-    fn to_report(&self) -> Report {
+impl ReportableError for PackageError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Parse(_) => Report::new("package_response_parse_error").with_hint(

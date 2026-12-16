@@ -13,7 +13,7 @@ use thiserror::Error;
 use super::exec_class::executor_class_name;
 use crate::journal::JournalError;
 use crate::journal::paths::{journal_home, system_key};
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 pub const WAIT_LIMIT: Duration = Duration::from_mins(1);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -32,8 +32,8 @@ pub enum ExecutorLockError {
     Path(#[from] JournalError),
 }
 
-impl Reports for ExecutorLockError {
-    fn to_report(&self) -> Report {
+impl ReportableError for ExecutorLockError {
+    fn report(&self) -> Report {
         match self {
             Self::Busy { .. } => Report::new("table_write_executor_busy").with_hint(
                 "Nothing was written. Another table write by this SAP user is still running on \

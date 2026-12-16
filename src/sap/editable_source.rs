@@ -10,7 +10,7 @@ use super::{
     client::{SapClient, SapClientError},
     repository_kind::{AdtObjectType, RepositoryKind},
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::{pattern::glob_matches, source_change::source_sha256, suggested_command};
 
 const SOURCE_SUFFIX: &str = "/source/main";
@@ -250,8 +250,8 @@ pub enum EditableAdtSourceTargetError {
     },
 }
 
-impl Reports for EditableAdtSourceTargetError {
-    fn to_report(&self) -> Report {
+impl ReportableError for EditableAdtSourceTargetError {
+    fn report(&self) -> Report {
         match self {
             Self::UnsupportedObjectType(_) => Report::new("unsupported_edit_object_type")
                 .with_hint("Use one of the supported source types: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS."),
@@ -271,8 +271,8 @@ pub struct CustomerNamespaceError {
     pub namespaces: Vec<String>,
 }
 
-impl Reports for CustomerNamespaceError {
-    fn to_report(&self) -> Report {
+impl ReportableError for CustomerNamespaceError {
+    fn report(&self) -> Report {
         let report = Report::new("object_outside_customer_namespaces");
         if self.namespaces.is_empty() {
             return report.with_hint(
@@ -293,8 +293,8 @@ pub struct TransportRequestError {
     pub value: String,
 }
 
-impl Reports for TransportRequestError {
-    fn to_report(&self) -> Report {
+impl ReportableError for TransportRequestError {
+    fn report(&self) -> Report {
         Report::new("invalid_transport_request").with_hint("Use a transport request identifier containing 1-20 ASCII letters or digits, for example AB1K900575.")
     }
 }
@@ -310,8 +310,8 @@ pub enum AdtEditTargetValidationError {
     InvalidTransport(#[from] TransportRequestError),
 }
 
-impl Reports for AdtEditTargetValidationError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtEditTargetValidationError {
+    fn report(&self) -> Report {
         match self {
             Self::InvalidObject(error) => error.report(),
             Self::Namespace(error) => error.report(),
@@ -371,8 +371,8 @@ impl AdtSourceReadError {
     }
 }
 
-impl Reports for AdtSourceReadError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtSourceReadError {
+    fn report(&self) -> Report {
         match self {
             Self::InvalidTarget(error) => error.report(),
             Self::Sap {

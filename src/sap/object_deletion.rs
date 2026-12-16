@@ -43,7 +43,7 @@ use crate::journal::JournalError;
 use crate::journal::entry::{JournalEntry, RecordedObject, Stream};
 use crate::journal::recorder::{AfterImages, Journal, Resolution, resolve};
 use crate::{
-    reportable_error::{Report, ReportableError, Reports},
+    reportable_error::{Report, ReportableError},
     suggested_command,
 };
 
@@ -189,8 +189,8 @@ impl LockedError for AdtObjectDeletionError {
     }
 }
 
-impl Reports for AdtObjectDeletionError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtObjectDeletionError {
+    fn report(&self) -> Report {
         match self {
             Self::AbandonedLock(cause) => lock_left(cause.report()),
             Self::Validation(error) => error.report(),
@@ -204,10 +204,7 @@ impl Reports for AdtObjectDeletionError {
                     "Deleting it would break {}. Remove those references first, or pass --force if they are already dead.",
                     summarize(usages)
                 ))
-                .with_command(format!(
-                    "fractal object usages {} --direct-results",
-                    identity.object_uri
-                )),
+                .with_command(suggested_command::object_usages(&identity.object_uri)),
             Self::StagedByAnother { work, .. } => Report::new("edit_staged_by_another_user")
                 .with_hint(format!(
                     "Nothing was deleted. The journal keeps only the active version, so {}'s unactivated work would be lost for good. Ask them to activate or discard it, or pass --delete-staged to delete it anyway.",

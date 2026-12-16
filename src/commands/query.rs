@@ -3,7 +3,7 @@ use std::{fmt::Write as _, io::Read};
 use serde::Serialize;
 use thiserror::Error;
 
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 
 use crate::{
     cli::QueryArgs,
@@ -64,14 +64,9 @@ pub async fn query(
 pub struct QueryInputError(#[source] std::io::Error);
 
 impl ReportableError for QueryInputError {
-    fn code(&self) -> &'static str {
-        "query_stdin_read_error"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "Pipe one complete SELECT statement into the command, or pass it as the argument."
-                .to_owned(),
+    fn report(&self) -> Report {
+        Report::new("query_stdin_read_error").with_hint(
+            "Pipe one complete SELECT statement into the command, or pass it as the argument.",
         )
     }
 }

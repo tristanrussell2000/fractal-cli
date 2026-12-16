@@ -17,7 +17,7 @@ use super::{
         save_inactive_source_atomically,
     },
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::source_change::{LineEnding, SourceChangePlanError, plan_patch};
 
 use super::staged_work::{
@@ -110,8 +110,8 @@ pub enum AdtSourcePatchError {
     AbandonedLock(Box<Self>),
 }
 
-impl Reports for AdtSourcePatchError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtSourcePatchError {
+    fn report(&self) -> Report {
         match self {
             Self::AbandonedLock(cause) => lock_left(cause.report()),
             Self::Validation(error) => error.report(),

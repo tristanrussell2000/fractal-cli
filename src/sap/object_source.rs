@@ -17,7 +17,7 @@ use super::{
     find_attribute_value, find_non_empty_attribute,
     metadata_document::{declared_version, document_version, strip_navigation_links},
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::source_change::source_sha256;
 use crate::suggested_command;
 
@@ -46,8 +46,8 @@ pub enum ObjectSourceError {
     UnknownInclude { uri: String },
 }
 
-impl Reports for ObjectSourceError {
-    fn to_report(&self) -> Report {
+impl ReportableError for ObjectSourceError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Uri(error) => error.report(),

@@ -11,7 +11,10 @@ use crate::{
     output::{OutputFormat, print_json},
     reported::Reported,
 };
-use fractal::{reportable_error::ReportableError, suggested_command};
+use fractal::{
+    reportable_error::{Report, ReportableError},
+    suggested_command,
+};
 
 const APP_NAME: &str = "fractal";
 const INSTALLER_SH: &str = "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/{repo}/releases/latest/download/fractal-installer.sh | sh";
@@ -38,21 +41,11 @@ pub enum SelfUpdateError {
 }
 
 impl ReportableError for SelfUpdateError {
-    fn code(&self) -> &'static str {
+    fn report(&self) -> Report {
         match self {
-            Self::Unmanaged { .. } => "self_update_unmanaged",
-            Self::VersionNotFound { .. } => "self_update_version_not_found",
-            Self::InstallFailed { .. } => "self_update_install_failed",
-            Self::Network(_) => "network_error",
-            Self::Other(_) => "self_update_failed",
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
             Self::Unmanaged { installed_at, .. } => {
                 let install = installer_command();
-                match installed_at {
+                Report::new("self_update_unmanaged").with_hint(match installed_at {
                     Some(dir) => format!(
                         "The installer's copy is under {dir}; run that one, or reinstall this one with: {install}"
                     ),
@@ -60,23 +53,17 @@ impl ReportableError for SelfUpdateError {
                         "An MSI install updates by running the latest MSI from the releases page. Or switch to the self-updating install: {install}"
                     ),
                     None => format!("Install with the installer to make it self-updating: {install}"),
-                }
+                })
             }
-            Self::VersionNotFound { .. } => {
-                "`fractal self check` names the latest release; the releases page lists every one."
-                    .to_owned()
-            }
-            Self::InstallFailed { .. } => {
-                "Nothing was replaced if the installer stopped early; the copy you ran is still the one installed."
-                    .to_owned()
-            }
-            Self::Network(_) => "Check the network connection to github.com.".to_owned(),
-            Self::Other(_) => return None,
-        })
-    }
-
-    fn suggested_command(&self) -> Option<String> {
-        matches!(self, Self::VersionNotFound { .. }).then(suggested_command::self_check)
+            Self::VersionNotFound { .. } => Report::new("self_update_version_not_found")
+                .with_hint("`fractal self check` names the latest release; the releases page lists every one.")
+                .with_command(suggested_command::self_check()),
+            Self::InstallFailed { .. } => Report::new("self_update_install_failed")
+                .with_hint("Nothing was replaced if the installer stopped early; the copy you ran is still the one installed."),
+            Self::Network(_) => Report::new("network_error")
+                .with_hint("Check the network connection to github.com."),
+            Self::Other(_) => Report::new("self_update_failed"),
+        }
     }
 }
 

@@ -11,6 +11,7 @@ use crate::{
     reported::Reported,
 };
 use fractal::journal::recorder::Journal;
+use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::group_activation::{
     GroupActivationRequest, GroupActivationResult, GroupOutcome, activate_adt_sources_together,
 };
@@ -187,13 +188,9 @@ fn single_object(args: &EditActivateArgs) -> Result<(String, String), ObjectSpec
 #[error("{0} cannot be activated in a group; group activation covers source-based types only")]
 pub struct GroupTypeError(String);
 
-impl fractal::reportable_error::ReportableError for GroupTypeError {
-    fn code(&self) -> &'static str {
-        "edit_activation_group_type_unsupported"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(format!(
+impl ReportableError for GroupTypeError {
+    fn report(&self) -> Report {
+        Report::new("edit_activation_group_type_unsupported").with_hint(format!(
             "Activate it on its own with `--type` and `--name`; the group can take CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX and DCLS. ({})",
             self.0
         ))

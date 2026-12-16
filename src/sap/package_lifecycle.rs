@@ -36,7 +36,7 @@ use super::{
 };
 use crate::config::EditPolicy;
 use crate::pattern::glob_matches;
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::suggested_command;
 
 const PACKAGES_PATH: &str = "/sap/bc/adt/packages";
@@ -186,8 +186,8 @@ fn describe_contents(items: &[String], subpackages: &[String]) -> String {
     parts.join(" and ")
 }
 
-impl Reports for PackageLifecycleError {
-    fn to_report(&self) -> Report {
+impl ReportableError for PackageLifecycleError {
+    fn report(&self) -> Report {
         match self {
             Self::AbandonedLock(cause) => lock_left(cause.report()),
             Self::InvalidName(_) => Report::new("package_name_invalid").with_hint(format!(

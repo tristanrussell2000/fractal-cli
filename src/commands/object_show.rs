@@ -8,7 +8,7 @@ use crate::{
     output::{OutputFormat, print_json},
     reported::Reported,
 };
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::{
     cds_entity::{CdsEntityInfo, get_cds_entity, require_active},
     ddic_structure::{DdicStructureInfo, get_ddic_structure},
@@ -45,14 +45,9 @@ pub struct UnknownDdicObject {
 }
 
 impl ReportableError for UnknownDdicObject {
-    fn code(&self) -> &'static str {
-        "ddic_object_not_found"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "Search for the name to see what it actually is, or pass --type to skip detection."
-                .to_owned(),
+    fn report(&self) -> Report {
+        Report::new("ddic_object_not_found").with_hint(
+            "Search for the name to see what it actually is, or pass --type to skip detection.",
         )
     }
 }
@@ -84,14 +79,9 @@ impl Reader {
 pub struct ShowTypeError(String);
 
 impl ReportableError for ShowTypeError {
-    fn code(&self) -> &'static str {
-        "unsupported_object_type"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "Use DTEL, DOMA, STRU, TABL, VIEW or DDLS, or leave out --type to detect it."
-                .to_owned(),
+    fn report(&self) -> Report {
+        Report::new("unsupported_object_type").with_hint(
+            "Use DTEL, DOMA, STRU, TABL, VIEW or DDLS, or leave out --type to detect it.",
         )
     }
 }

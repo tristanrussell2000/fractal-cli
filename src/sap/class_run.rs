@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use super::client::{SapClient, SapClientError};
 use crate::{
-    reportable_error::{Report, ReportableError, Reports},
+    reportable_error::{Report, ReportableError},
     suggested_command,
 };
 
@@ -34,8 +34,8 @@ pub enum ClassRunError {
     },
 }
 
-impl Reports for ClassRunError {
-    fn to_report(&self) -> Report {
+impl ReportableError for ClassRunError {
+    fn report(&self) -> Report {
         match self {
             Self::InvalidName { .. } => Report::new("class_run_name_invalid").with_hint(
                 "An ABAP class name is at most 30 characters of A-Z, 0-9, underscore or slash.",

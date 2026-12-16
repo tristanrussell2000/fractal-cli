@@ -10,7 +10,7 @@ use crate::{
     output::{OutputFormat, print_json},
     reported::Reported,
 };
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::abap_unit::{
     MethodAlert, RiskLevel, ScopedAlert, TestDuration, UnitAlert, UnitRunRequest, UnitRunSummary,
     UnitTarget, UnitTargetType, run_unit_tests,
@@ -21,12 +21,8 @@ use fractal::sap::abap_unit::{
 pub struct TargetTypeError(String);
 
 impl ReportableError for TargetTypeError {
-    fn code(&self) -> &'static str {
-        "unit_test_invalid_target"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some("Use CLAS, PROG, FUGR or DEVC.".to_owned())
+    fn report(&self) -> Report {
+        Report::new("unit_test_invalid_target").with_hint("Use CLAS, PROG, FUGR or DEVC.")
     }
 }
 

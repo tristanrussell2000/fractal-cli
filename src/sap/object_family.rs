@@ -17,7 +17,7 @@ use super::{
     repository_kind::RepositoryKind,
 };
 use crate::{
-    reportable_error::{Report, Reports},
+    reportable_error::{Report, ReportableError},
     suggested_command,
 };
 
@@ -80,8 +80,8 @@ impl<'de> Deserialize<'de> for AdtObjectFamily {
 #[error("unsupported object type '{0}'")]
 pub struct UnsupportedObjectTypeError(pub String);
 
-impl Reports for UnsupportedObjectTypeError {
-    fn to_report(&self) -> Report {
+impl ReportableError for UnsupportedObjectTypeError {
+    fn report(&self) -> Report {
         Report::new("unsupported_object_type")
             .with_hint("Source-based types: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, DCLS. Metadata types, which have no source: DTEL, DOMA, TTYP, MSAG.")
             .with_command(suggested_command::object_kinds())

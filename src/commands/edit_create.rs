@@ -11,7 +11,7 @@ use crate::{
     output::{OutputFormat, print_json},
     reported::Reported,
 };
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::{
     metadata_object::{
         MetadataObjectCreationRequest, ServiceBindingSpec, ServiceBindingType,
@@ -123,15 +123,8 @@ enum IncompleteBindingError {
 }
 
 impl ReportableError for IncompleteBindingError {
-    fn code(&self) -> &'static str {
-        "incomplete_binding_arguments"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "A service binding needs both: which service definition to expose, and over which protocol."
-                .to_owned(),
-        )
+    fn report(&self) -> Report {
+        Report::new("incomplete_binding_arguments").with_hint("A service binding needs both: which service definition to expose, and over which protocol.")
     }
 }
 

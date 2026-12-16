@@ -15,7 +15,7 @@ use super::{
     find_attribute_value, find_children, find_non_empty_attribute,
 };
 use crate::{
-    reportable_error::{Report, ReportableError, Reports},
+    reportable_error::{Report, ReportableError},
     suggested_command,
 };
 
@@ -184,8 +184,8 @@ pub enum TransportShowError {
     NoRequest { number: String },
 }
 
-impl Reports for TransportShowError {
-    fn to_report(&self) -> Report {
+impl ReportableError for TransportShowError {
+    fn report(&self) -> Report {
         match self {
             Self::BlankNumber => Report::new("blank_transport_number")
                 .with_hint("Pass the request number, such as ABCK900001.")
@@ -358,8 +358,8 @@ pub enum TransportListError {
     Parse(#[source] roxmltree::Error),
 }
 
-impl Reports for TransportListError {
-    fn to_report(&self) -> Report {
+impl ReportableError for TransportListError {
+    fn report(&self) -> Report {
         match self {
             Self::Request(error) => error.report().with_code("transport_request_failed"),
             Self::Parse(_) => Report::new("transport_response_invalid").with_hint(
@@ -399,8 +399,8 @@ pub enum TransportCreateError {
     UnidentifiedRequest { candidates: Vec<String> },
 }
 
-impl Reports for TransportCreateError {
-    fn to_report(&self) -> Report {
+impl ReportableError for TransportCreateError {
+    fn report(&self) -> Report {
         match self {
             Self::BlankDescription => Report::new("blank_transport_description").with_hint(
                 "Pass --description with a short summary; SAP stores it as the request text.",

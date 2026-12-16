@@ -22,7 +22,7 @@ use crate::{
     output::{OutputFormat, print_json},
     reported::Reported,
 };
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 
 /// The one verb that destroys committed work, and the only one refused
 /// outright. Everything else here can be redone; a deleted object cannot.
@@ -105,27 +105,22 @@ pub enum GuardError {
     },
 }
 
-impl ReportableError for GuardError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Read { .. } => "guard_settings_read_error",
-            Self::Parse { .. } | Self::NotAnObject { .. } => "guard_settings_invalid",
-            Self::Write { .. } => "guard_settings_write_error",
-        }
-    }
+const CHECK_DIRECTORY: &str = "Check that the directory exists and is writable.";
 
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::Read { .. } | Self::Write { .. } => {
-                "Check that the directory exists and is writable.".to_owned()
+impl ReportableError for GuardError {
+    fn report(&self) -> Report {
+        match self {
+            Self::Read { .. } => {
+                Report::new("guard_settings_read_error").with_hint(CHECK_DIRECTORY)
+            }
+            Self::Write { .. } => {
+                Report::new("guard_settings_write_error").with_hint(CHECK_DIRECTORY)
             }
             // Never overwrite a settings file we could not understand: it is
             // the user's, and it may hold rules that matter more than ours.
-            Self::Parse { .. } | Self::NotAnObject { .. } => {
-                "Fix or move the settings file first. Fractal will not overwrite a settings file it cannot parse."
-                    .to_owned()
-            }
-        })
+            Self::Parse { .. } | Self::NotAnObject { .. } => Report::new("guard_settings_invalid")
+                .with_hint("Fix or move the settings file first. Fractal will not overwrite a settings file it cannot parse."),
+        }
     }
 }
 

@@ -9,7 +9,7 @@ use crate::{
     output::{OutputFormat, print_json},
     reported::Reported,
 };
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::{
     adt_version::AdtVersion,
     client::SapClient,
@@ -32,18 +32,12 @@ pub enum DefinitionError {
 }
 
 impl ReportableError for DefinitionError {
-    fn code(&self) -> &'static str {
-        match self {
+    fn report(&self) -> Report {
+        Report::new(match self {
             Self::NoSuchLine(_) => "definition_no_such_line",
             Self::SymbolNotOnLine { .. } => "definition_symbol_not_on_line",
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "Lines count from 1 in the version read (inactive by default); check --version and --include."
-                .to_owned(),
-        )
+        })
+        .with_hint("Lines count from 1 in the version read (inactive by default); check --version and --include.")
     }
 }
 

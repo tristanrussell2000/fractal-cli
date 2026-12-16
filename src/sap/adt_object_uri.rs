@@ -4,7 +4,7 @@
 //! the check and its stable codes are defined once and wrapped by each
 //! operation's error rather than restated per module.
 
-use crate::reportable_error::{Report, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use thiserror::Error;
 
 pub(super) const ADT_ROOT: &str = "/sap/bc/adt/";
@@ -19,8 +19,8 @@ pub enum AdtObjectUriError {
     DoubledSourceSuffix(String),
 }
 
-impl Reports for AdtObjectUriError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtObjectUriError {
+    fn report(&self) -> Report {
         match self {
             Self::NotAnAdtUri(_) => Report::new("invalid_adt_uri").with_hint(
                 "Use an object URI under /sap/bc/adt/. Discover it with `fractal object search`.",

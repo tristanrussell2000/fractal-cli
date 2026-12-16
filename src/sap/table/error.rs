@@ -4,7 +4,7 @@ use regex::Regex;
 use thiserror::Error;
 
 use super::TableColumn;
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::sap::client::SapClientError;
 use crate::suggested_command;
 
@@ -134,8 +134,8 @@ pub enum TableError {
     PageOutOfReach { page_end: usize, maximum: usize },
 }
 
-impl Reports for TableError {
-    fn to_report(&self) -> Report {
+impl ReportableError for TableError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::EntityFieldsMissing { .. } => Report::new("table_fields_missing").with_hint(

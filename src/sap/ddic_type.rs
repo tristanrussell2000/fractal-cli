@@ -21,7 +21,7 @@ use super::{
     metadata_document::declared_version,
     metadata_object::MetadataAdtObjectType,
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::suggested_command;
 
 /// What a data element's `typeKind` says it is typed by.
@@ -169,8 +169,8 @@ pub enum DdicTypeError {
     },
 }
 
-impl Reports for DdicTypeError {
-    fn to_report(&self) -> Report {
+impl ReportableError for DdicTypeError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Parse(error) => error.report(),

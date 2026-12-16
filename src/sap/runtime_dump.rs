@@ -28,7 +28,7 @@ use super::{
     client::{SapClient, SapClientError},
     find_attribute_value, find_child_text, find_children, find_non_empty_attribute,
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 const FEED_PATH: &str = "/sap/bc/adt/runtime/dumps";
 const DUMP_PATH: &str = "/sap/bc/adt/runtime/dump";
@@ -181,8 +181,8 @@ pub enum RuntimeDumpError {
 const COPY_THE_ID: &str =
     "Copy the id from `fractal dump list`, or use `fractal dump show --latest`.";
 
-impl Reports for RuntimeDumpError {
-    fn to_report(&self) -> Report {
+impl ReportableError for RuntimeDumpError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Parse(_) => Report::new("dump_response_invalid")

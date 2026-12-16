@@ -36,7 +36,7 @@ use super::{
     metadata_document::declared_version,
     table::{QueryOptions, run_query},
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::suggested_command;
 
 const STRUCTURE_COLLECTION: &str = "/sap/bc/adt/ddic/structures";
@@ -89,8 +89,8 @@ impl DdicStructureError {
     }
 }
 
-impl Reports for DdicStructureError {
-    fn to_report(&self) -> Report {
+impl ReportableError for DdicStructureError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Parse(error) => error.report(),

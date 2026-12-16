@@ -8,7 +8,7 @@ use super::{
     adt_version::AdtVersion,
     client::{SapClient, SapClientError},
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::suggested_command;
 
 /// A failure while reading an object's description.
@@ -24,8 +24,8 @@ pub enum ObjectInfoError {
     NoDescription(String),
 }
 
-impl Reports for ObjectInfoError {
-    fn to_report(&self) -> Report {
+impl ReportableError for ObjectInfoError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Uri(error) => error.report(),

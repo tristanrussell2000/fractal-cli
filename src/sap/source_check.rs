@@ -13,7 +13,7 @@ use super::{
     find_attribute_value,
     worklist::probe_inactive_adt_source,
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 const CHECKRUNS_PATH: &str = "/sap/bc/adt/checkruns";
 
@@ -89,8 +89,8 @@ pub enum AdtSourceCheckError {
     },
 }
 
-impl Reports for AdtSourceCheckError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtSourceCheckError {
+    fn report(&self) -> Report {
         match self {
             Self::InvalidObject(error) => error.report(),
             Self::Sap {

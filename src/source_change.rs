@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use crate::reportable_error::ReportableError;
+use crate::reportable_error::{Report, ReportableError};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -97,44 +97,25 @@ pub enum SourceChangePlanError {
 }
 
 impl ReportableError for SourceChangePlanError {
-    fn code(&self) -> &'static str {
+    fn report(&self) -> Report {
         match self {
-            Self::InvalidExpectedSha256 => "invalid_expected_sha256",
-            Self::SourceHashMismatch { .. } => "source_hash_mismatch",
-            Self::EmptyFind => "empty_patch_anchor",
-            Self::AnchorNotFound => "patch_anchor_not_found",
-            Self::AnchorAmbiguous { .. } => "patch_anchor_ambiguous",
-            Self::NoChanges => "patch_no_change",
-            Self::BlankReplacementSource => "blank_replacement_source",
-            Self::SourceReplacementNoChanges => "source_replacement_no_change",
+            Self::InvalidExpectedSha256 => Report::new("invalid_expected_sha256")
+                .with_hint("Use the SHA-256 returned by the source-read operation."),
+            Self::SourceHashMismatch { .. } => Report::new("source_hash_mismatch")
+                .with_hint("Re-read the object and reapply the edit to the current source."),
+            Self::EmptyFind => Report::new("empty_patch_anchor")
+                .with_hint("Provide non-empty literal text to replace."),
+            Self::AnchorNotFound => Report::new("patch_anchor_not_found")
+                .with_hint("Copy the anchor from the source-read result, including its whitespace and indentation. Line endings are matched to the source's own when it uses one convention throughout."),
+            Self::AnchorAmbiguous { .. } => Report::new("patch_anchor_ambiguous")
+                .with_hint("Include more surrounding source so the literal anchor matches exactly once."),
+            Self::NoChanges => Report::new("patch_no_change")
+                .with_hint("Use replacement text that differs from the anchor."),
+            Self::BlankReplacementSource => Report::new("blank_replacement_source")
+                .with_hint("Provide the complete non-blank source for the object."),
+            Self::SourceReplacementNoChanges => Report::new("source_replacement_no_change")
+                .with_hint("The supplied complete source already matches SAP's current inactive source."),
         }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::InvalidExpectedSha256 => {
-                "Use the SHA-256 returned by the source-read operation.".to_owned()
-            }
-            Self::SourceHashMismatch { .. } => {
-                "Re-read the object and reapply the edit to the current source.".to_owned()
-            }
-            Self::EmptyFind => "Provide non-empty literal text to replace.".to_owned(),
-            Self::AnchorNotFound => {
-                "Copy the anchor from the source-read result, including its whitespace and indentation. Line endings are matched to the source's own when it uses one convention throughout."
-                    .to_owned()
-            }
-            Self::AnchorAmbiguous { .. } => {
-                "Include more surrounding source so the literal anchor matches exactly once.".to_owned()
-            }
-            Self::NoChanges => "Use replacement text that differs from the anchor.".to_owned(),
-            Self::BlankReplacementSource => {
-                "Provide the complete non-blank source for the object.".to_owned()
-            }
-            Self::SourceReplacementNoChanges => {
-                "The supplied complete source already matches SAP's current inactive source."
-                    .to_owned()
-            }
-        })
     }
 }
 

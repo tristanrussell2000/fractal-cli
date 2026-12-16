@@ -13,7 +13,7 @@ use crate::{
 };
 use fractal::journal::entry::RowOperation;
 use fractal::journal::recorder::Journal;
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::table_write::{FieldValue, TableWriteRequest, WriteMode, write_table_row};
 
 /// A `--key` or `--set` argument that is not `FIELD=VALUE`.
@@ -35,25 +35,17 @@ pub struct MalformedAssignment {
 pub struct WriteModeRequired;
 
 impl ReportableError for WriteModeRequired {
-    fn code(&self) -> &'static str {
-        "table_write_mode_required"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(
-            "Nothing was sent. Pass --dry-run to see what would change, or --execute to commit it."
-                .to_owned(),
+    fn report(&self) -> Report {
+        Report::new("table_write_mode_required").with_hint(
+            "Nothing was sent. Pass --dry-run to see what would change, or --execute to commit it.",
         )
     }
 }
 
 impl ReportableError for MalformedAssignment {
-    fn code(&self) -> &'static str {
-        "table_write_malformed_assignment"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some("Write each field as --key FIELD=VALUE or --set FIELD=VALUE.".to_owned())
+    fn report(&self) -> Report {
+        Report::new("table_write_malformed_assignment")
+            .with_hint("Write each field as --key FIELD=VALUE or --set FIELD=VALUE.")
     }
 }
 
@@ -260,13 +252,9 @@ pub struct ArgumentNotAllowed {
 }
 
 impl ReportableError for ArgumentNotAllowed {
-    fn code(&self) -> &'static str {
-        "table_write_argument_not_allowed"
-    }
-
-    fn hint(&self) -> Option<String> {
-        let Self { instead, .. } = self;
-        Some(format!("Instead, {instead}."))
+    fn report(&self) -> Report {
+        Report::new("table_write_argument_not_allowed")
+            .with_hint(format!("Instead, {}.", self.instead))
     }
 }
 

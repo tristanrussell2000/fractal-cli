@@ -1,4 +1,4 @@
-use crate::reportable_error::ReportableError;
+use crate::reportable_error::{Report, ReportableError};
 use keyring_core::Entry;
 use thiserror::Error;
 
@@ -102,57 +102,48 @@ impl PasswordSource {
     }
 }
 
-impl ReportableError for CredentialError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::InvalidProfileName(_) => "invalid_profile_name",
-            Self::Store { .. } => "credential_store_error",
-            Self::Missing(_) => "credential_missing",
-            Self::StoreUnavailable(_) => "credential_store_unavailable",
-            Self::PasswordCommandFailed { .. } => "password_command_failed",
-            Self::PasswordCommandRejected { .. } => "password_command_rejected",
-            Self::PasswordCommandEmpty { .. } => "password_command_empty",
-            Self::PlaintextRead { .. } => "plaintext_credentials_read_error",
-            Self::PlaintextWrite { .. } => "plaintext_credentials_write_error",
-            Self::PlaintextMalformed { .. } => "plaintext_credentials_invalid",
-            Self::Config(error) => error.code(),
-        }
-    }
+const CHECK_COMMAND: &str =
+    "Check the command runs on its own and prints only the password on standard output.";
+const REWRITE_FILE: &str =
+    "Fix or delete the file; `fractal auth login --store-plaintext` rewrites it.";
 
-    fn hint(&self) -> Option<String> {
+impl ReportableError for CredentialError {
+    fn report(&self) -> Report {
         match self {
-            Self::Missing(profile) => Some(format!(
-                "Run `fractal auth login {profile}` to store the credential, or supply it another way. {}",
-                supply_options(profile)
-            )),
-            // The machine has no keychain at all — WSL, a container, a headless
-            // box. Naming the alternatives here is the difference between a
-            // dead end and a working setup.
-            Self::StoreUnavailable(_) => Some(format!(
-                "This machine has no usable OS credential store, which is normal on WSL, in containers, and over SSH. {}",
-                supply_options("<profile>")
-            )),
-            Self::PasswordCommandRejected { .. } | Self::PasswordCommandFailed { .. } => Some(
-                "Check the command runs on its own and prints only the password on standard output."
-                    .to_owned(),
-            ),
-            Self::PasswordCommandEmpty { .. } => Some(
-                "The command succeeded but printed nothing; a password manager usually needs the entry name as an argument."
-                    .to_owned(),
-            ),
-            Self::PlaintextRead { .. } | Self::PlaintextMalformed { .. } => Some(
-                "Fix or delete the file; `fractal auth login --store-plaintext` rewrites it."
-                    .to_owned(),
-            ),
+            Self::InvalidProfileName(_) => Report::new("invalid_profile_name"),
             // A store that exists but will not answer is the same dead end as
             // having none: common on WSL and headless Linux, where the Secret
             // Service library is installed but nothing is running behind it.
-            Self::Store { profile, .. } => Some(format!(
-                "The credential store refused the request, which usually means there is no working keychain here — normal on WSL, in containers, and over SSH. {}",
-                supply_options(profile)
-            )),
-            Self::Config(error) => error.hint(),
-            Self::InvalidProfileName(_) | Self::PlaintextWrite { .. } => None,
+            Self::Store { profile, .. } => Report::new("credential_store_error")
+                .with_hint(format!(
+                    "The credential store refused the request, which usually means there is no working keychain here — normal on WSL, in containers, and over SSH. {}",
+                    supply_options(profile)
+                )),
+            Self::Missing(profile) => Report::new("credential_missing")
+                .with_hint(format!(
+                    "Run `fractal auth login {profile}` to store the credential, or supply it another way. {}",
+                    supply_options(profile)
+                )),
+            // The machine has no keychain at all — WSL, a container, a headless
+            // box. Naming the alternatives here is the difference between a
+            // dead end and a working setup.
+            Self::StoreUnavailable(_) => Report::new("credential_store_unavailable")
+                .with_hint(format!(
+                    "This machine has no usable OS credential store, which is normal on WSL, in containers, and over SSH. {}",
+                    supply_options("<profile>")
+                )),
+            Self::PasswordCommandFailed { .. } => Report::new("password_command_failed")
+                .with_hint(CHECK_COMMAND),
+            Self::PasswordCommandRejected { .. } => Report::new("password_command_rejected")
+                .with_hint(CHECK_COMMAND),
+            Self::PasswordCommandEmpty { .. } => Report::new("password_command_empty")
+                .with_hint("The command succeeded but printed nothing; a password manager usually needs the entry name as an argument."),
+            Self::PlaintextRead { .. } => Report::new("plaintext_credentials_read_error")
+                .with_hint(REWRITE_FILE),
+            Self::PlaintextWrite { .. } => Report::new("plaintext_credentials_write_error"),
+            Self::PlaintextMalformed { .. } => Report::new("plaintext_credentials_invalid")
+                .with_hint(REWRITE_FILE),
+            Self::Config(error) => error.report(),
         }
     }
 }

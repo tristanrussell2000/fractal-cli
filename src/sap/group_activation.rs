@@ -40,7 +40,7 @@ use super::{
 };
 use crate::config::EditPolicy;
 use crate::journal::recorder::{AfterImages, Journal, Resolution, resolve};
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::source_change::same_source;
 use crate::suggested_command;
 
@@ -137,8 +137,8 @@ fn describe(members: &[MemberSummary]) -> String {
         .join(", ")
 }
 
-impl Reports for GroupActivationError {
-    fn to_report(&self) -> Report {
+impl ReportableError for GroupActivationError {
+    fn report(&self) -> Report {
         match self {
             Self::Member { source, .. } => source.report(),
             Self::Duplicate { .. } => {

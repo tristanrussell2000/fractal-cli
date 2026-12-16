@@ -23,7 +23,7 @@ use super::{
     staged_work::{OthersStagedWork, staged_by_another},
     worklist::{AdtInactiveSourceProbeError, read_worklist},
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::source_change::same_except_trailing_whitespace;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,8 +134,8 @@ impl LockedError for AdtInactiveSourceDiscardError {
     }
 }
 
-impl Reports for AdtInactiveSourceDiscardError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtInactiveSourceDiscardError {
+    fn report(&self) -> Report {
         match self {
             Self::AbandonedLock(cause) => lock_left(cause.report()),
             Self::Validation(error @ AdtEditTargetValidationError::InvalidTransport(_)) => {

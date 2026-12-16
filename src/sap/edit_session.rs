@@ -10,7 +10,7 @@ use super::{
     },
     transport_check::{TransportRefusal, explain_refusal, is_transport_refusal},
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 const STATEFUL_SESSION_HEADER: &str = "X-sap-adt-sessiontype";
 const LOCK_RESULT_MEDIA_TYPE: &str =
@@ -76,8 +76,8 @@ impl AdtEditSessionError {
     }
 }
 
-impl Reports for AdtEditSessionError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtEditSessionError {
+    fn report(&self) -> Report {
         match self {
             Self::LockFailed {
                 transport,

@@ -37,7 +37,7 @@ use super::{
     package_authorization::{PackageAuthorizationError, authorize_object_package},
 };
 use crate::config::EditPolicy;
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::suggested_command;
 
 const BUSINESS_SERVICES: &str = "/sap/bc/adt/businessservices";
@@ -257,8 +257,8 @@ const NOTHING_CHANGED: &str =
     "Nothing was changed by this command. Check the connection and retry.";
 const NAME_A_VERSION: &str = "Pass --service-version with one of the versions listed.";
 
-impl Reports for ServiceBindingError {
-    fn to_report(&self) -> Report {
+impl ReportableError for ServiceBindingError {
+    fn report(&self) -> Report {
         match self {
             Self::Validation(error) => error.report(),
             Self::PackageNotAllowed(error) => error.report(),

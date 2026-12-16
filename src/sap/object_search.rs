@@ -10,7 +10,7 @@ use super::{
     non_empty_attribute,
     repository_kind::{AdtObjectType, RepositoryKind},
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::{config::Profile, pattern::glob_matches};
 
 const SEARCH_PATH: &str = "/sap/bc/adt/repository/informationsystem/search";
@@ -29,8 +29,8 @@ pub enum ObjectSearchError {
     Aggregation(String),
 }
 
-impl Reports for ObjectSearchError {
-    fn to_report(&self) -> Report {
+impl ReportableError for ObjectSearchError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::InvalidQuery(_) => Report::new("invalid_search_query")

@@ -10,7 +10,7 @@ use super::{
     find_child, non_empty_attribute,
     repository_kind::AdtObjectType,
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 const USAGES_PATH: &str = "/sap/bc/adt/repository/informationsystem/usageReferences";
 const USAGES_CONTENT_TYPE: &str =
@@ -27,8 +27,8 @@ pub enum ObjectUsagesError {
     Parse(#[from] AdtResponseParseError),
 }
 
-impl Reports for ObjectUsagesError {
-    fn to_report(&self) -> Report {
+impl ReportableError for ObjectUsagesError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Uri(error) => error.report(),

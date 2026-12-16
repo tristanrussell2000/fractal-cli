@@ -1,6 +1,6 @@
 //! The ADT XML parse failure shared by search, object info, and usages.
 
-use crate::reportable_error::{Report, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use roxmltree::Document;
 use thiserror::Error;
 
@@ -9,8 +9,8 @@ use thiserror::Error;
 #[error("could not parse ADT XML response: {0}")]
 pub struct AdtResponseParseError(pub String);
 
-impl Reports for AdtResponseParseError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtResponseParseError {
+    fn report(&self) -> Report {
         Report::new("adt_response_parse_error")
             .with_hint("The SAP ADT response did not match the expected search format.")
     }

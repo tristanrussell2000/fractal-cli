@@ -35,7 +35,7 @@ use super::{
     repository_kind::RepositoryKind,
     worklist::list_inactive_objects,
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 const CUSTOMIZING_PATH: &str = "/sap/bc/adt/atc/customizing";
 const WORKLISTS_PATH: &str = "/sap/bc/adt/atc/worklists";
@@ -194,8 +194,8 @@ pub enum AtcError {
 
 const UNEXPECTED_SHAPE: &str = "SAP's ATC answer was not in the expected shape.";
 
-impl Reports for AtcError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AtcError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Parse(_) => Report::new("atc_response_invalid")

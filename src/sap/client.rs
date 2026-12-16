@@ -16,7 +16,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::credentials::PasswordSource;
-use crate::reportable_error::{Report, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::{config::Profile, suggested_command};
 
 const DISCOVERY_PATH: &str = "/sap/bc/adt/core/discovery";
@@ -131,8 +131,8 @@ impl SapClientError {
     }
 }
 
-impl Reports for SapClientError {
-    fn to_report(&self) -> Report {
+impl ReportableError for SapClientError {
+    fn report(&self) -> Report {
         let (report, advice) = match self {
             Self::Build(_) => (
                 Report::new("client_error"),

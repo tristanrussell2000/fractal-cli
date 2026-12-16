@@ -46,7 +46,7 @@ use crate::config::EditPolicy;
 use crate::journal::JournalError;
 use crate::journal::entry::{RecordedObject, Stream};
 use crate::journal::recorder::{ActivationBefore, AfterImages, Journal, Resolution, resolve};
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::sap::object_family::AdtObjectFamily;
 use crate::suggested_command;
 
@@ -141,8 +141,8 @@ pub enum MetadataObjectActivationError {
     },
 }
 
-impl Reports for MetadataObjectActivationError {
-    fn to_report(&self) -> Report {
+impl ReportableError for MetadataObjectActivationError {
+    fn report(&self) -> Report {
         match self {
             Self::Validation(error) => error.report(),
             Self::Journal(error) => error.report(),

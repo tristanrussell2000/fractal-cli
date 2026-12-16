@@ -17,7 +17,7 @@ use super::{
     find_attribute_value, find_non_empty_attribute,
     metadata_document::declared_version,
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 const ACTIVE: &str = "active";
 
@@ -60,8 +60,8 @@ pub enum StagedWorkError {
     },
 }
 
-impl Reports for StagedWorkError {
-    fn to_report(&self) -> Report {
+impl ReportableError for StagedWorkError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Parse(error) => error.report(),

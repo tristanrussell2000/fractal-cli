@@ -17,7 +17,7 @@ use super::{
     editable_source::{EditableAdtObjectType, editable_source_identity},
     find_attribute_value, find_children, find_non_empty_attribute,
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 const ELEMENT_INFO_PATH: &str = "/sap/bc/adt/ddic/ddl/elementinfo";
 
@@ -113,8 +113,8 @@ impl CdsEntityError {
     }
 }
 
-impl Reports for CdsEntityError {
-    fn to_report(&self) -> Report {
+impl ReportableError for CdsEntityError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Parse(_) => Report::new("cds_entity_response_invalid")

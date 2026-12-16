@@ -22,7 +22,7 @@ use crate::journal::JournalError;
 use crate::journal::entry::{FieldChange as JournalFieldChange, RowOperation, RowWrite, TableRef};
 use crate::journal::recorder::Journal;
 use crate::pattern::glob_matches;
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::suggested_command;
 
 /// The envelope a generated class prints. Its absence means the run failed:
@@ -198,8 +198,8 @@ pub enum TableWriteError {
     ExecutorCrossed { table: String },
 }
 
-impl Reports for TableWriteError {
-    fn to_report(&self) -> Report {
+impl ReportableError for TableWriteError {
+    fn report(&self) -> Report {
         match self {
             Self::NotCustomerTable { .. } => Report::new("table_write_not_customer_table")
                 .with_hint("Only tables in a configured customer namespace can be written."),
@@ -1146,8 +1146,8 @@ const ROW_CHANGED: &str =
     "Nothing was written. The row changed after it was read; read it again and retry.";
 const GENERIC_KEY: &str = "Nothing was written. SAP itself would record a generic key here, which transports every row matching it; maintain this row another way if that is what you want.";
 
-impl Reports for NotWritten {
-    fn to_report(&self) -> Report {
+impl ReportableError for NotWritten {
+    fn report(&self) -> Report {
         let (code, hint) = match self.status.as_str() {
             "locked_by_another" => (
                 "table_write_row_locked",
@@ -1172,8 +1172,8 @@ impl Reports for NotWritten {
     }
 }
 
-impl Reports for TableWriteRunError {
-    fn to_report(&self) -> Report {
+impl ReportableError for TableWriteRunError {
+    fn report(&self) -> Report {
         match self {
             Self::Rejected(error) => error.report(),
             Self::Read { source, .. } => source.report().with_code("table_write_read_failed"),

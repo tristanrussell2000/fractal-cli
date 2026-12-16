@@ -21,7 +21,7 @@ use super::{
         save_inactive_source_atomically,
     },
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 use crate::source_change::{
     SourceChangePlanError, SourceReplacementPlan, plan_source_replacement,
     plan_source_replacement_allowing_blank, source_sha256,
@@ -111,8 +111,8 @@ pub enum AdtSourceReplacementError {
     AbandonedLock(Box<Self>),
 }
 
-impl Reports for AdtSourceReplacementError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtSourceReplacementError {
+    fn report(&self) -> Report {
         match self {
             Self::AbandonedLock(cause) => lock_left(cause.report()),
             Self::Validation(error) => error.report(),

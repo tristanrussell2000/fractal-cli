@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 use crate::{
-    reportable_error::{Report, Reports},
+    reportable_error::{Report, ReportableError},
     suggested_command,
 };
 
@@ -14,8 +14,8 @@ use crate::{
 #[error("unknown repository kind '{0}'")]
 pub struct RepositoryKindParseError(pub String);
 
-impl Reports for RepositoryKindParseError {
-    fn to_report(&self) -> Report {
+impl ReportableError for RepositoryKindParseError {
+    fn report(&self) -> Report {
         Report::new("invalid_repository_kind")
             .with_hint("Use a kind such as CLAS, INTF, TABL, PROG, DDLS, or OTHER.")
             .with_command(suggested_command::object_kinds())

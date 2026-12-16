@@ -93,6 +93,27 @@ pub fn inactive_object_xml(uri: &str) -> String {
     format!("fractal object xml {uri} --version inactive")
 }
 
+/// Lists the objects that use this one directly.
+#[must_use]
+pub fn object_usages(uri: &str) -> String {
+    format!("fractal object usages {uri} --direct-results")
+}
+
+/// Shows what one journal entry recorded.
+#[must_use]
+pub fn journal_show(id: &str) -> String {
+    format!("fractal journal show {id}")
+}
+
+/// Lists the journal, or only what it holds for one object's type and name.
+#[must_use]
+pub fn journal_list(object: Option<(&str, &str)>) -> String {
+    object.map_or_else(
+        || "fractal journal list".to_owned(),
+        |(object_type, name)| format!("fractal journal list --type {object_type} --name {name}"),
+    )
+}
+
 /// Shows a service binding and whether each of its services is published.
 #[must_use]
 pub fn binding_show(name: &str) -> String {
@@ -155,6 +176,16 @@ mod tests {
         assert_eq!(
             object_xml("/sap/bc/adt/ddic/domains/zdomain"),
             "fractal object xml /sap/bc/adt/ddic/domains/zdomain"
+        );
+        assert_eq!(
+            object_usages("/sap/bc/adt/ddic/domains/zdomain"),
+            "fractal object usages /sap/bc/adt/ddic/domains/zdomain --direct-results"
+        );
+        assert_eq!(journal_show("J1"), "fractal journal show J1");
+        assert_eq!(journal_list(None), "fractal journal list");
+        assert_eq!(
+            journal_list(Some(("PROG", "ZSAMPLE"))),
+            "fractal journal list --type PROG --name ZSAMPLE"
         );
         assert_eq!(
             table_metadata("ZDEMO_EVENT_LOG"),

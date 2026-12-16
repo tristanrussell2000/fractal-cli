@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
-use crate::reportable_error::ReportableError;
+use crate::reportable_error::{Report, ReportableError};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -39,27 +39,18 @@ pub enum ConfigError {
 }
 
 impl ReportableError for ConfigError {
-    fn code(&self) -> &'static str {
+    fn report(&self) -> Report {
         match self {
-            Self::NoConfigDirectory => "config_directory_unavailable",
-            Self::Read { .. } => "config_read_error",
-            Self::Parse { .. } => "config_invalid",
-            Self::Write { .. } => "config_write_error",
-            Self::Serialize(_) => "config_serialize_error",
-            Self::ProfileNotFound(_) => "profile_not_found",
-            Self::NoProfileSelected => "no_default_profile",
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        match self {
+            Self::NoConfigDirectory => Report::new("config_directory_unavailable"),
+            Self::Read { .. } => Report::new("config_read_error"),
+            Self::Parse { .. } => Report::new("config_invalid"),
+            Self::Write { .. } => Report::new("config_write_error"),
+            Self::Serialize(_) => Report::new("config_serialize_error"),
+            Self::ProfileNotFound(_) => Report::new("profile_not_found"),
             // `auth login` writes config and prompts for a password, so it is
             // named in prose and never as an executable suggested_command.
-            Self::NoProfileSelected => Some(
-                "Pass --profile <name> for this command, or set one with `fractal auth login <name> --default`."
-                    .to_owned(),
-            ),
-            _ => None,
+            Self::NoProfileSelected => Report::new("no_default_profile")
+                .with_hint("Pass --profile <name> for this command, or set one with `fractal auth login <name> --default`."),
         }
     }
 }

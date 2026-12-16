@@ -8,7 +8,7 @@ use crate::{
     output::{OutputFormat, print_json},
     reported::Reported,
 };
-use fractal::reportable_error::ReportableError;
+use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::table::{
     TableDataOptions, TableDataResult, TableFieldMetadata, TableMetadata, TableMetadataOptions,
     get_table_data, get_table_fields, get_table_metadata,
@@ -105,12 +105,8 @@ fn add_recorded_types(columns: &mut [tabular::ColumnOutput], fields: &[TableFiel
 pub struct TypesNeedJson;
 
 impl ReportableError for TypesNeedJson {
-    fn code(&self) -> &'static str {
-        "table_data_types_need_json"
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some("Add --output json, or drop --types.".to_owned())
+    fn report(&self) -> Report {
+        Report::new("table_data_types_need_json").with_hint("Add --output json, or drop --types.")
     }
 }
 

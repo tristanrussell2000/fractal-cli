@@ -28,7 +28,7 @@ use super::{
     metadata_object::MetadataObjectWriteError,
 };
 use crate::{
-    reportable_error::{Report, ReportableError, Reports},
+    reportable_error::{Report, ReportableError},
     suggested_command,
 };
 
@@ -104,8 +104,8 @@ pub enum AdtObjectCreationError {
     },
 }
 
-impl Reports for AdtObjectCreationError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtObjectCreationError {
+    fn report(&self) -> Report {
         match self {
             Self::Validation(error) => error.report(),
             Self::PackageNotAllowed(error) => error.report(),

@@ -31,7 +31,7 @@ use crate::journal::entry::{
     EntryRecord, EntryStatus, JournalEntry, MessageClassRef, MessageState, RecordedMessage,
 };
 use crate::journal::recorder::{AfterImages, Journal};
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 pub const MEDIA_TYPE: &str = "application/vnd.sap.adt.mc.messageclass+xml";
 /// `T100-TEXT` is `CHAR 73`.
@@ -185,8 +185,8 @@ pub enum MessageClassError {
     AbandonedLock(Box<Self>),
 }
 
-impl Reports for MessageClassError {
-    fn to_report(&self) -> Report {
+impl ReportableError for MessageClassError {
+    fn report(&self) -> Report {
         match self {
             Self::AbandonedLock(cause) => lock_left(cause.report()),
             Self::Validation(error) => error.report(),
@@ -675,8 +675,8 @@ pub enum MessageUndoError {
     Journal(#[from] JournalError),
 }
 
-impl Reports for MessageUndoError {
-    fn to_report(&self) -> Report {
+impl ReportableError for MessageUndoError {
+    fn report(&self) -> Report {
         match self {
             Self::NotAMessageWrite { .. } => Report::new("undo_not_a_message_write")
                 .with_hint("`fractal journal show` prints what the entry records."),

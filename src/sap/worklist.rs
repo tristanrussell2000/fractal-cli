@@ -13,7 +13,7 @@ use super::{
     client::{SapClient, SapClientError},
     find_attribute_value, find_child, find_non_empty_attribute,
 };
-use crate::reportable_error::{Report, ReportableError, Reports};
+use crate::reportable_error::{Report, ReportableError};
 
 const INACTIVE_OBJECTS_PATH: &str = "/sap/bc/adt/activation/inactiveobjects";
 
@@ -25,8 +25,8 @@ pub enum AdtInactiveSourceProbeError {
     Parse(#[from] roxmltree::Error),
 }
 
-impl Reports for AdtInactiveSourceProbeError {
-    fn to_report(&self) -> Report {
+impl ReportableError for AdtInactiveSourceProbeError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Parse(_) => Report::new("inactive_object_response_invalid")
@@ -140,8 +140,8 @@ pub enum InactiveObjectsError {
     Parse(#[from] roxmltree::Error),
 }
 
-impl Reports for InactiveObjectsError {
-    fn to_report(&self) -> Report {
+impl ReportableError for InactiveObjectsError {
+    fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
             Self::Parse(_) => Report::new("inactive_objects_response_invalid")

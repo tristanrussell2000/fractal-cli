@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-use crate::reportable_error::ReportableError;
+use crate::reportable_error::{Report, ReportableError};
 
 #[derive(Debug, Error)]
 pub enum JournalError {
@@ -52,55 +52,29 @@ pub enum JournalError {
 }
 
 impl ReportableError for JournalError {
-    fn code(&self) -> &'static str {
+    fn report(&self) -> Report {
         match self {
-            Self::NoDataDirectory => "journal_directory_unavailable",
-            Self::UnusableBaseUrl(_) => "journal_unusable_base_url",
-            Self::Write { .. } => "journal_write_error",
-            Self::Read { .. } => "journal_read_error",
-            Self::BlobMissing { .. } => "journal_blob_missing",
-            Self::BlobCorrupt { .. } => "journal_blob_corrupt",
-            Self::EntryMissing { .. } => "journal_entry_missing",
-            Self::EntryInvalid { .. } => "journal_entry_invalid",
-            Self::IdExhausted { .. } => "journal_id_exhausted",
-        }
-    }
-
-    fn hint(&self) -> Option<String> {
-        Some(match self {
-            Self::NoDataDirectory => {
-                "This platform exposes no per-user data directory, so the journal has nowhere to live."
-                    .to_owned()
-            }
-            Self::UnusableBaseUrl(_) => {
-                "Check the profile's base_url: it needs a host, as in https://sap.example:8001."
-                    .to_owned()
-            }
-            Self::Write { .. } => {
-                "Check that the directory exists, is writable, and has space.".to_owned()
-            }
-            Self::Read { .. } => "Check that the file exists and is readable.".to_owned(),
+            Self::NoDataDirectory => Report::new("journal_directory_unavailable")
+                .with_hint("This platform exposes no per-user data directory, so the journal has nowhere to live."),
+            Self::UnusableBaseUrl(_) => Report::new("journal_unusable_base_url")
+                .with_hint("Check the profile's base_url: it needs a host, as in https://sap.example:8001."),
+            Self::Write { .. } => Report::new("journal_write_error")
+                .with_hint("Check that the directory exists, is writable, and has space."),
+            Self::Read { .. } => Report::new("journal_read_error")
+                .with_hint("Check that the file exists and is readable."),
             // Both of these mean the recorded content is gone. Say so plainly:
             // the entry's metadata may still be worth reading even though what
             // it points at cannot be restored.
-            Self::BlobMissing { .. } => {
-                "The entry survives but the content it points at does not, so it cannot be restored from the journal."
-                    .to_owned()
-            }
-            Self::BlobCorrupt { .. } => {
-                "The stored content no longer matches its hash, so it has been altered or damaged and will not be restored from the journal."
-                    .to_owned()
-            }
-            Self::EntryMissing { .. } => {
-                "List what the journal holds with `fractal journal list`.".to_owned()
-            }
-            Self::EntryInvalid { .. } => {
-                "The entry file is damaged. Other entries are unaffected and still listed.".to_owned()
-            }
-            Self::IdExhausted { .. } => {
-                "Too many entries landed in one millisecond, which suggests something is retrying in a loop."
-                    .to_owned()
-            }
-        })
+            Self::BlobMissing { .. } => Report::new("journal_blob_missing")
+                .with_hint("The entry survives but the content it points at does not, so it cannot be restored from the journal."),
+            Self::BlobCorrupt { .. } => Report::new("journal_blob_corrupt")
+                .with_hint("The stored content no longer matches its hash, so it has been altered or damaged and will not be restored from the journal."),
+            Self::EntryMissing { .. } => Report::new("journal_entry_missing")
+                .with_hint("List what the journal holds with `fractal journal list`."),
+            Self::EntryInvalid { .. } => Report::new("journal_entry_invalid")
+                .with_hint("The entry file is damaged. Other entries are unaffected and still listed."),
+            Self::IdExhausted { .. } => Report::new("journal_id_exhausted")
+                .with_hint("Too many entries landed in one millisecond, which suggests something is retrying in a loop."),
+        }
     }
 }
