@@ -15,6 +15,7 @@ use fractal::journal::entry::RowOperation;
 use fractal::journal::recorder::Journal;
 use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::table_write::{FieldValue, TableWriteRequest, WriteMode, write_table_row};
+use fractal::suggested_command::writes;
 
 /// A `--key` or `--set` argument that is not `FIELD=VALUE`.
 ///
@@ -114,20 +115,15 @@ pub async fn table_set(
     .await?;
 
     let next_step = (args.dry_run && outcome.envelope.status == "would_apply").then(|| {
-        format!(
-            "fractal table {} {} {} --execute",
+        writes::table_write(
             match operation {
                 RowOperation::Update => "set",
                 RowOperation::Insert => "insert",
                 RowOperation::Delete => "remove",
             },
-            outcome.table,
-            args.keys
-                .iter()
-                .map(|key| format!("--key {key}"))
-                .chain(args.sets.iter().map(|set| format!("--set {set}")))
-                .collect::<Vec<_>>()
-                .join(" ")
+            &outcome.table,
+            &args.keys,
+            &args.sets,
         )
     });
 

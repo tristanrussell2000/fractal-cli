@@ -1485,7 +1485,7 @@ mod tests {
     use clap::Parser;
 
     use super::{Cli, Command, EditCommand, ObjectCommand, SystemCommand, TableCommand};
-    use fractal::suggested_command;
+    use fractal::suggested_command::{self, writes};
 
     /// Every command an error can offer as a remedy must actually parse as a
     /// `fractal` invocation. Without this, renaming a flag or a subcommand in
@@ -1514,6 +1514,24 @@ mod tests {
             suggested_command::transport_list(),
             suggested_command::transport_show("A4HK900101"),
             suggested_command::self_check(),
+            suggested_command::dump_list(),
+            suggested_command::dump_list_all_users(),
+            suggested_command::dump_show("DUMP1"),
+            suggested_command::table_data("ZDEMO_EVENT_LOG"),
+            writes::edit_create("PROG", "ZSAMPLE", None, None, true),
+            writes::edit_set("PROG", "ZSAMPLE", None),
+            writes::edit_set_xml("DTEL", "ZSAMPLE_DE", "sample.xml"),
+            writes::edit_activate("PROG", "ZSAMPLE"),
+            writes::table_write(
+                "set",
+                "ZDEMO_EVENT_LOG",
+                &["ID=1".to_owned()],
+                &["TEXT=x".to_owned()],
+            ),
+            writes::binding_publish("ZSAMPLE_UI_O4"),
+            writes::binding_unpublish("ZSAMPLE_UI_O4"),
+            writes::auth_grant_package(),
+            writes::auth_allow_temporary_package(),
         ];
 
         for command in commands {

@@ -18,6 +18,7 @@ use super::{
     find_attribute_value, find_children, find_non_empty_attribute,
 };
 use crate::reportable_error::{Report, ReportableError};
+use crate::suggested_command;
 
 const ELEMENT_INFO_PATH: &str = "/sap/bc/adt/ddic/ddl/elementinfo";
 
@@ -121,16 +122,19 @@ impl ReportableError for CdsEntityError {
                 .with_hint("The element info response was not valid ADT XML."),
             Self::InvalidName(_) => Report::new("invalid_object_name")
                 .with_hint("Use a DDIC name: letters, digits, underscore and slash only."),
-            Self::NotFound(_) => Report::new("cds_entity_not_found")
-                .with_hint("Search for the name to see what it actually is: `fractal object search <NAME>`."),
-            Self::NotActive(name) => Report::new("cds_entity_not_active")
-                .with_hint(format!(
-                    "Activate it first: `fractal edit activate --type DDLS --name {name}`. To see what is staged, read its source with `fractal edit read --type DDLS --name {name}`."
-                )),
+            Self::NotFound(_) => Report::new("cds_entity_not_found").with_hint(
+                "Search for the name to see what it actually is: `fractal object search <NAME>`.",
+            ),
+            Self::NotActive(name) => Report::new("cds_entity_not_active").with_hint(format!(
+                "Activate it first: `{}`. To see what is staged, read its source with `{}`.",
+                suggested_command::writes::edit_activate("DDLS", name),
+                suggested_command::edit_read("DDLS", name, None, "inactive"),
+            )),
             Self::NotCds { .. } => Report::new("not_a_cds_entity")
                 .with_hint("Run `fractal object show` without --type to read it as what it is."),
-            Self::InactiveNotServed => Report::new("cds_inactive_version_not_served")
-                .with_hint("Leave out --version inactive, or activate the entity first and read it then."),
+            Self::InactiveNotServed => Report::new("cds_inactive_version_not_served").with_hint(
+                "Leave out --version inactive, or activate the entity first and read it then.",
+            ),
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Construction of the `fractal` commands that errors offer as remedies.
+//! Construction of every `fractal` command that Fractal tells its caller to run.
 //!
 //! Deciding *which* remedy applies is workflow knowledge and stays with the
 //! operation that failed — only that code knows a missing patch anchor means
@@ -6,14 +6,19 @@
 //! CLI's knowledge, and it lives here so the subcommand paths and flag names
 //! appear in exactly one place rather than being retyped beside each error.
 //!
-//! These builders take plain strings so this module depends on nothing: the
-//! `sap` operations depend on it, never the reverse.
+//! Each one ends in the selected profile when that was not the default, so it
+//! runs against the same system from a new shell.
 //!
-//! Everything produced here must be read-only. A caller may execute a
-//! `suggested_command` directly, so a mutation appearing in one would defeat
-//! the save-only, activate-explicitly discipline the edit design rests on.
-//! `src/sap/error_diagnostics.rs` asserts that rule, and `src/cli.rs` asserts
-//! that every command built here actually parses as a CLI invocation.
+//! These builders take plain strings: the `sap` operations depend on this
+//! module, never the reverse.
+//!
+//! An error's `suggested_command` must be read-only. A caller may execute it
+//! directly, so a mutation appearing in one would defeat the save-only,
+//! activate-explicitly discipline the edit design rests on. Commands that
+//! change something are in [`writes`], for hints and next steps only.
+//! `src/cli.rs` asserts that the commands built here parse.
+
+use crate::selected_system::SelectedSystem;
 
 /// Verifies connectivity, credentials, and the selected client.
 ///
@@ -21,13 +26,31 @@
 /// profile was selected.
 #[must_use]
 pub fn system_test() -> String {
-    "fractal system test".to_owned()
+    finish("fractal system test")
 }
 
 /// Shows the caller's newest short dump: what an empty HTTP 500 left behind.
 #[must_use]
 pub fn dump_show_latest() -> String {
-    "fractal dump show --latest".to_owned()
+    finish("fractal dump show --latest")
+}
+
+/// Lists the caller's recent short dumps.
+#[must_use]
+pub fn dump_list() -> String {
+    finish("fractal dump list")
+}
+
+/// Lists every user's recent short dumps.
+#[must_use]
+pub fn dump_list_all_users() -> String {
+    finish("fractal dump list --all-users")
+}
+
+/// Shows one short dump.
+#[must_use]
+pub fn dump_show(id: &str) -> String {
+    finish(&format!("fractal dump show {}", shell_word(id)))
 }
 
 /// Reads one stored source version of an editable object, or of one of a
@@ -37,9 +60,9 @@ pub fn edit_read(object_type: &str, name: &str, include: Option<&str>, version: 
     include.map_or_else(
         || edit("read", object_type, name, version),
         |include| {
-            format!(
+            finish(&format!(
                 "fractal edit read --type {object_type} --name {name} --include {include} --version {version}"
-            )
+            ))
         },
     )
 }
@@ -53,19 +76,21 @@ pub fn edit_check(object_type: &str, name: &str, version: &str) -> String {
 /// Locates an object whose name may be wrong.
 #[must_use]
 pub fn object_search(object_type: &str, name: &str) -> String {
-    format!("fractal object search {name} --kind {object_type}")
+    finish(&format!(
+        "fractal object search {name} --kind {object_type}"
+    ))
 }
 
 /// Lists the caller's own modifiable change requests.
 #[must_use]
 pub fn transport_list() -> String {
-    "fractal transport list".to_owned()
+    finish("fractal transport list")
 }
 
 /// Shows one request, its tasks and the objects it holds.
 #[must_use]
 pub fn transport_show(request: &str) -> String {
-    format!("fractal transport show {request}")
+    finish(&format!("fractal transport show {request}"))
 }
 
 /// Says whether a newer Fractal release exists.
@@ -77,74 +102,196 @@ pub fn self_check() -> String {
 /// Lists every repository kind the CLI accepts.
 #[must_use]
 pub fn object_kinds() -> String {
-    "fractal object kinds".to_owned()
+    finish("fractal object kinds")
 }
 
 /// Retrieves an object's full metadata XML.
 #[must_use]
 pub fn object_xml(uri: &str) -> String {
-    format!("fractal object xml {uri}")
+    finish(&format!("fractal object xml {uri}"))
 }
 
 /// Reads one of a class's source streams by the class's URI.
 #[must_use]
 pub fn object_source_include(uri: &str, include: &str, version: &str) -> String {
-    format!("fractal object source {uri} --include {include} --version {version}")
+    finish(&format!(
+        "fractal object source {uri} --include {include} --version {version}"
+    ))
 }
 
 /// Retrieves the document a staged write left behind, which the default read
 /// does not show.
 #[must_use]
 pub fn inactive_object_xml(uri: &str) -> String {
-    format!("fractal object xml {uri} --version inactive")
+    finish(&format!("fractal object xml {uri} --version inactive"))
 }
 
 /// Lists the objects that use this one directly.
 #[must_use]
 pub fn object_usages(uri: &str) -> String {
-    format!("fractal object usages {uri} --direct-results")
+    finish(&format!("fractal object usages {uri} --direct-results"))
 }
 
 /// Shows what one journal entry recorded.
 #[must_use]
 pub fn journal_show(id: &str) -> String {
-    format!("fractal journal show {id}")
+    finish(&format!("fractal journal show {id}"))
 }
 
 /// Lists the journal, or only what it holds for one object's type and name.
 #[must_use]
 pub fn journal_list(object: Option<(&str, &str)>) -> String {
     object.map_or_else(
-        || "fractal journal list".to_owned(),
-        |(object_type, name)| format!("fractal journal list --type {object_type} --name {name}"),
+        || finish("fractal journal list"),
+        |(object_type, name)| {
+            finish(&format!(
+                "fractal journal list --type {object_type} --name {name}"
+            ))
+        },
     )
 }
 
 /// Shows a service binding and whether each of its services is published.
 #[must_use]
 pub fn binding_show(name: &str) -> String {
-    format!("fractal binding show --name {name}")
+    finish(&format!("fractal binding show --name {name}"))
 }
 
 /// Lists the objects in one package.
 #[must_use]
 pub fn package_items(package: &str) -> String {
-    // A local package starts with `$`, which a shell would expand.
-    if package.contains('$') {
-        format!("fractal package items '{package}'")
-    } else {
-        format!("fractal package items {package}")
-    }
+    finish(&format!("fractal package items {}", shell_word(package)))
 }
 
 /// Lists the fields of one DDIC entity.
 #[must_use]
 pub fn table_metadata(entity: &str) -> String {
-    format!("fractal table metadata {entity}")
+    finish(&format!("fractal table metadata {entity}"))
+}
+
+/// Reads rows of one table.
+#[must_use]
+pub fn table_data(table: &str) -> String {
+    finish(&format!("fractal table data {table}"))
+}
+
+/// Commands that change something. Never an error's `suggested_command`.
+pub mod writes {
+    use super::{finish, shell_word};
+
+    /// Creates an object. `None` for what is not known leaves a placeholder.
+    #[must_use]
+    pub fn edit_create(
+        object_type: &str,
+        name: &str,
+        package: Option<&str>,
+        description: Option<&str>,
+        needs_transport: bool,
+    ) -> String {
+        let package = package.map_or_else(|| "<package>".to_owned(), shell_word);
+        let description = description.map_or_else(|| "<description>".to_owned(), shell_word);
+        let transport = if needs_transport {
+            " --transport <request>"
+        } else {
+            ""
+        };
+        finish(&format!(
+            "fractal edit create --type {object_type} --name {name} --package {package} --description {description}{transport}"
+        ))
+    }
+
+    /// The start of a create in `request`; the caller adds the object.
+    #[must_use]
+    pub fn edit_create_in_request(request: &str) -> String {
+        finish(&format!("fractal edit create --transport {request}"))
+    }
+
+    /// Writes a whole source. `None` leaves a placeholder for the file.
+    #[must_use]
+    pub fn edit_set(object_type: &str, name: &str, file: Option<&str>) -> String {
+        let file = file.map_or_else(|| "<path>".to_owned(), shell_word);
+        finish(&format!(
+            "fractal edit set --type {object_type} --name {name} --source-file {file}"
+        ))
+    }
+
+    #[must_use]
+    pub fn edit_set_xml(object_type: &str, name: &str, file: &str) -> String {
+        finish(&format!(
+            "fractal edit set-xml --type {object_type} --name {name} --xml-file {}",
+            shell_word(file)
+        ))
+    }
+
+    #[must_use]
+    pub fn edit_activate(object_type: &str, name: &str) -> String {
+        finish(&format!(
+            "fractal edit activate --type {object_type} --name {name}"
+        ))
+    }
+
+    /// `verb` is `set`, `insert` or `remove`; each key and value is
+    /// `FIELD=VALUE`.
+    #[must_use]
+    pub fn table_write(verb: &str, table: &str, keys: &[String], sets: &[String]) -> String {
+        let fields: String = keys
+            .iter()
+            .map(|key| format!(" --key {}", shell_word(key)))
+            .chain(sets.iter().map(|set| format!(" --set {}", shell_word(set))))
+            .collect();
+        finish(&format!("fractal table {verb} {table}{fields} --execute"))
+    }
+
+    #[must_use]
+    pub fn binding_publish(name: &str) -> String {
+        finish(&format!("fractal binding publish --name {name}"))
+    }
+
+    #[must_use]
+    pub fn binding_unpublish(name: &str) -> String {
+        finish(&format!("fractal binding unpublish --name {name}"))
+    }
+
+    /// Grants the profile a package pattern the caller fills in.
+    #[must_use]
+    pub fn auth_grant_package() -> String {
+        finish("fractal auth set --package <pattern>")
+    }
+
+    #[must_use]
+    pub fn auth_allow_temporary_package() -> String {
+        finish("fractal auth set --allow-temporary-package true")
+    }
+}
+
+fn finish(command: &str) -> String {
+    on_profile(command, SelectedSystem::current())
+}
+
+/// The flag goes last: `guard` rules match how a command starts.
+fn on_profile(command: &str, system: Option<&SelectedSystem>) -> String {
+    match system {
+        Some(system) if !system.is_default_profile => {
+            format!("{command} --profile {}", shell_word(&system.profile))
+        }
+        _ => command.to_owned(),
+    }
+}
+
+/// `value` as one word of a shell command.
+fn shell_word(value: &str) -> String {
+    let plain = |character: char| character.is_alphanumeric() || "_-./:=,@%+".contains(character);
+    if !value.is_empty() && value.chars().all(plain) {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', r"'\''"))
+    }
 }
 
 fn edit(operation: &str, object_type: &str, name: &str, version: &str) -> String {
-    format!("fractal edit {operation} --type {object_type} --name {name} --version {version}")
+    finish(&format!(
+        "fractal edit {operation} --type {object_type} --name {name} --version {version}"
+    ))
 }
 
 #[cfg(test)]
@@ -196,6 +343,44 @@ mod tests {
         assert_eq!(
             table_metadata("ZDEMO_EVENT_LOG"),
             "fractal table metadata ZDEMO_EVENT_LOG"
+        );
+    }
+
+    #[test]
+    fn a_profile_that_was_not_the_default_goes_last() {
+        let system = |profile: &str, is_default_profile| SelectedSystem {
+            profile: profile.to_owned(),
+            is_default_profile,
+            base_url: "https://sap.example:8001".to_owned(),
+            client: "100".to_owned(),
+        };
+        let command = "fractal transport list";
+        assert_eq!(
+            on_profile(command, Some(&system("DEV", false))),
+            "fractal transport list --profile DEV"
+        );
+        assert_eq!(
+            on_profile(command, Some(&system("My box", false))),
+            "fractal transport list --profile 'My box'"
+        );
+        assert_eq!(on_profile(command, Some(&system("DEV", true))), command);
+        assert_eq!(on_profile(command, None), command);
+    }
+
+    #[test]
+    fn values_a_shell_would_split_or_expand_are_quoted() {
+        assert_eq!(
+            writes::edit_create("PROG", "ZSAMPLE", Some("$TMP"), Some("Bob's report"), false),
+            r"fractal edit create --type PROG --name ZSAMPLE --package '$TMP' --description 'Bob'\''s report'"
+        );
+        assert_eq!(
+            writes::table_write(
+                "set",
+                "ZSAMPLE_LOG",
+                &["ID=1".to_owned()],
+                &["TEXT=two words".to_owned()]
+            ),
+            "fractal table set ZSAMPLE_LOG --key ID=1 --set 'TEXT=two words' --execute"
         );
     }
 

@@ -105,6 +105,14 @@ fractal system test
 The first saved profile becomes the default. Later commands pick a profile in this order:
 `--profile <name>`, then the `FRACTAL_PROFILE` environment variable, then the default.
 
+A coding agent usually starts a new shell for every command, so an exported variable does not last.
+Set it where the agent gets its environment instead. For Claude Code, in the project's
+`.claude/settings.local.json`:
+
+```json
+{ "env": { "FRACTAL_PROFILE": "DEV_100" } }
+```
+
 Profile metadata is stored in a TOML file:
 
 | Platform | Path |
@@ -227,7 +235,7 @@ check's documentation, which usually names the pragma that suppresses it.
 
 A failure has a nonzero exit code. The error goes to stderr, or in JSON mode to stdout as a document
 with a stable `code`, an optional HTTP `status`, a `message`, and where possible a `hint` and a read-only
-`suggested_command`.
+`suggested_command`. Either way it names the profile and system it ran against.
 
 ### Editing safety
 

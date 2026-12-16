@@ -29,6 +29,7 @@ use super::{
     find_attribute_value, find_child_text, find_children, find_non_empty_attribute,
 };
 use crate::reportable_error::{Report, ReportableError};
+use crate::suggested_command;
 
 const FEED_PATH: &str = "/sap/bc/adt/runtime/dumps";
 const DUMP_PATH: &str = "/sap/bc/adt/runtime/dump";
@@ -178,8 +179,13 @@ pub enum RuntimeDumpError {
     InvalidSince(String),
 }
 
-const COPY_THE_ID: &str =
-    "Copy the id from `fractal dump list`, or use `fractal dump show --latest`.";
+fn copy_the_id() -> String {
+    format!(
+        "Copy the id from `{}`, or use `{}`.",
+        suggested_command::dump_list(),
+        suggested_command::dump_show_latest()
+    )
+}
 
 impl ReportableError for RuntimeDumpError {
     fn report(&self) -> Report {
@@ -187,10 +193,12 @@ impl ReportableError for RuntimeDumpError {
             Self::Sap(error) => error.report(),
             Self::Parse(_) => Report::new("dump_response_invalid")
                 .with_hint("The dump response was not valid ADT XML."),
-            Self::InvalidId(_) => Report::new("invalid_dump_id").with_hint(COPY_THE_ID),
-            Self::NotFound(_) => Report::new("dump_not_found").with_hint(COPY_THE_ID),
-            Self::NoneFound(_) => Report::new("no_dumps_found")
-                .with_hint("Look at every user's with `fractal dump list --all-users`."),
+            Self::InvalidId(_) => Report::new("invalid_dump_id").with_hint(copy_the_id()),
+            Self::NotFound(_) => Report::new("dump_not_found").with_hint(copy_the_id()),
+            Self::NoneFound(_) => Report::new("no_dumps_found").with_hint(format!(
+                "Look at every user's with `{}`.",
+                suggested_command::dump_list_all_users()
+            )),
             Self::InvalidSince(_) => Report::new("invalid_since").with_hint(
                 "Use minutes, hours or days such as 30m, 2h or 7d, or a date such as 2026-11-17.",
             ),

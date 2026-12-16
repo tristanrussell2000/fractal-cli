@@ -11,6 +11,10 @@
 - **Reading a behaviour pool's main source says where its code is.** The main source is a stub, so
   `edit read` and `object source` name the command that reads the `implementations` include: in
   `note` in JSON, on a `note:` line otherwise.
+- **An error names the profile and system it ran against**, and says when the profile was only the
+  default: `error [not_found] on DEV (default profile; sap.example:8001, client 100): …`. JSON adds
+  `profile`, `is_default_profile`, `base_url` and `client`. An error from before a profile is chosen
+  is unchanged.
 
 ### Changed
 
@@ -38,6 +42,12 @@
 - `edit set-xml` reports a `stored_sha256` the next `--expected-sha256` accepts. It was taken over
   the document with its navigation links, which the check leaves out, so it was always refused. The
   readable output prints it too.
+- **A command Fractal tells you to run carries your profile.** With `--profile` or `FRACTAL_PROFILE`
+  set, suggestions, hints, next steps and the restore steps of `journal show` end in
+  `--profile <name>`. Without it they ran against the default profile, possibly another system: the
+  `--execute` command a `table set --dry-run` prints was one of them.
+- A printed command quotes what a shell would split or expand: `--package $TMP` in the restore steps
+  of `journal show` expanded to nothing, and `--key` and `--set` values with spaces fell apart.
 - When `edit set-xml` could not read its result back, it suggested
   `fractal object xml <the object uri>`, placeholder included. It now names the object, and reads the
   inactive version, which is the one the command wrote.

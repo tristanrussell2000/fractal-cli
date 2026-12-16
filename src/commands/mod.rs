@@ -43,6 +43,7 @@ use fractal::{
     reportable_error::{Report, ReportableError},
     sap::client::SapClient,
     sap::staged_work::StagedEditPolicy,
+    selected_system::SelectedSystem,
 };
 
 /// What a write should do about an edit somebody else has staged.
@@ -69,6 +70,23 @@ pub fn render_version(requested: &'static str, declared: Option<&str>) -> String
     }
 }
 
+/// The profile this command runs against. Any error from here on names it.
+pub fn selected_profile(
+    explicit_profile: Option<&str>,
+) -> Result<(String, config::Profile), Reported> {
+    let loaded = config::load()?;
+    let (name, profile) = config::resolve_profile(&loaded.config, explicit_profile)?;
+    SelectedSystem {
+        profile: name.to_owned(),
+        // `--profile` and `FRACTAL_PROFILE` both arrive as `explicit_profile`.
+        is_default_profile: explicit_profile.is_none(),
+        base_url: profile.base_url.clone(),
+        client: profile.client.clone(),
+    }
+    .select();
+    Ok((name.to_owned(), profile.clone()))
+}
+
 /// Resolves the selected profile, loads its keychain password, and opens a
 /// `SapClient`. Shared by every command that needs to reach SAP; the profile
 /// is returned as an owned value (rather than borrowed from a local config
@@ -77,14 +95,13 @@ pub fn render_version(requested: &'static str, declared: Option<&str>) -> String
 pub async fn connect(
     explicit_profile: Option<&str>,
 ) -> Result<(String, config::Profile, SapClient), Reported> {
-    let loaded = config::load()?;
-    let (profile_name, profile) = config::resolve_profile(&loaded.config, explicit_profile)?;
+    let (profile_name, profile) = selected_profile(explicit_profile)?;
     // Not the keychain directly: an environment variable, a password command
     // or an opted-in plain file all supply the password on machines that have
     // no credential store.
-    let (password, source) = credentials::resolve_password(profile_name, profile)?;
-    let client = SapClient::new(profile, password)?.with_password_source(source);
-    Ok((profile_name.to_owned(), profile.clone(), client))
+    let (password, source) = credentials::resolve_password(&profile_name, &profile)?;
+    let client = SapClient::new(&profile, password)?.with_password_source(source);
+    Ok((profile_name, profile, client))
 }
 
 /// Splits `TYPE:NAME` at the first colon. A namespaced name keeps its slashes.

@@ -190,8 +190,10 @@ impl TransportRefusal {
     pub fn hint(&self) -> Option<String> {
         match self.check.holders.as_slice() {
             [] => (self.named.is_none() && self.check.recording).then(|| {
-                "SAP needs a transport for this object, and no open request holds it yet. Pass --transport with one of your requests (`fractal transport list`), or create one with `fractal transport create`."
-                    .to_owned()
+                format!(
+                    "SAP needs a transport for this object, and no open request holds it yet. Pass --transport with one of your requests (`{}`), or create one with `fractal transport create`.",
+                    suggested_command::transport_list()
+                )
             }),
             [holder] => Some(self.single_holder_hint(holder)),
             holders => Some(format!(

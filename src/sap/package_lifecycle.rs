@@ -196,7 +196,10 @@ impl ReportableError for PackageLifecycleError {
             Self::OutsideNamespace { .. } => Report::new("object_outside_customer_namespaces")
                 .with_hint("Name the package inside a customer namespace, or with $ for a local package."),
             Self::LocalPackagesOff { .. } => Report::new("package_local_not_allowed")
-                .with_hint("Turn local packages back on with `fractal auth set <profile> --allow-temporary-package true`, or use a transportable name."),
+                .with_hint(format!(
+                    "Turn local packages back on with `{}`, or use a transportable name.",
+                    suggested_command::writes::auth_allow_temporary_package()
+                )),
             Self::PackageNotAllowed(error) => error.report(),
             Self::InvalidTransport(_) => Report::new("invalid_transport_request")
                 .with_hint("Use a request number such as A4HK900123."),
@@ -207,7 +210,10 @@ impl ReportableError for PackageLifecycleError {
                 .with_hint("Pass --transport with a modifiable request, or name the package with $ to keep it local.")
                 .with_command(suggested_command::transport_list()),
             Self::AttributesRequired { .. } => Report::new("package_attributes_required")
-                .with_hint("Read a sibling package's with `fractal object xml /sap/bc/adt/packages/<name>`: they are `pak:softwareComponent` and `pak:transportLayer`."),
+                .with_hint(format!(
+                    "Read a sibling package's with `{}`: they are `pak:softwareComponent` and `pak:transportLayer`.",
+                    suggested_command::object_xml("/sap/bc/adt/packages/<name>")
+                )),
             Self::ParentNotFound { .. } => {
                 Report::new("package_parent_not_found").with_hint("Check the parent's name.")
             }

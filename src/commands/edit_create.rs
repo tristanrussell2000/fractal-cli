@@ -20,6 +20,7 @@ use fractal::sap::{
     object_creation::{AdtObjectCreationRequest, AdtObjectCreationResult, create_adt_object},
     object_family::AdtObjectFamily,
 };
+use fractal::suggested_command::{self, writes};
 
 // Same reasoning as the other edit outputs: `created`, `activated`, and
 // `wrote_source` are separately meaningful in the emitted JSON, and saying
@@ -143,12 +144,12 @@ fn map_object_creation_result(
     // An object with no source cannot be filled by `edit set`; its XML is the
     // object, so the next step is to read that XML and see what needs filling.
     let next_step = result.identity.source_uri.as_ref().map_or_else(
-        || format!("fractal object xml {}", result.identity.object_uri),
+        || suggested_command::object_xml(&result.identity.object_uri),
         |_| {
-            format!(
-                "fractal edit set --type {} --name {} --source-file <path>",
+            writes::edit_set(
                 result.identity.object_type.as_str(),
-                result.identity.name
+                &result.identity.name,
+                None,
             )
         },
     );

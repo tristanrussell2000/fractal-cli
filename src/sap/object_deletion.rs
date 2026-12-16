@@ -217,8 +217,8 @@ impl ReportableError for AdtObjectDeletionError {
                 .report()
                 .with_code("edit_delete_binding_published")
                 .with_hint(format!(
-                    "The binding was not deleted. Unpublish it first with `fractal binding unpublish --name {}`, then delete it.",
-                    identity.name
+                    "The binding was not deleted. Unpublish it first with `{}`, then delete it.",
+                    suggested_command::writes::binding_unpublish(&identity.name)
                 ))
                 .with_command(suggested_command::binding_show(&identity.name)),
             Self::DeleteRequest {

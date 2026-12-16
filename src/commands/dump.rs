@@ -11,6 +11,7 @@ use crate::{
 use fractal::sap::runtime_dump::{
     DumpDetail, DumpQuery, DumpSummary, Since, get_dump, latest_dump, list_dumps,
 };
+use fractal::suggested_command;
 
 #[derive(Debug, Serialize)]
 pub struct DumpListOutput {
@@ -80,7 +81,7 @@ pub async fn dump_list(
             .dumps
             .into_iter()
             .map(|dump| DumpListEntry {
-                show: format!("fractal dump show '{}'", dump.id),
+                show: suggested_command::dump_show(&dump.id),
                 dump,
             })
             .collect(),

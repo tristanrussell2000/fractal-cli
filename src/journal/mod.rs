@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use crate::reportable_error::{Report, ReportableError};
+use crate::suggested_command;
 
 #[derive(Debug, Error)]
 pub enum JournalError {
@@ -70,7 +71,7 @@ impl ReportableError for JournalError {
             Self::BlobCorrupt { .. } => Report::new("journal_blob_corrupt")
                 .with_hint("The stored content no longer matches its hash, so it has been altered or damaged and will not be restored from the journal."),
             Self::EntryMissing { .. } => Report::new("journal_entry_missing")
-                .with_hint("List what the journal holds with `fractal journal list`."),
+                .with_hint(format!("List what the journal holds with `{}`.", suggested_command::journal_list(None))),
             Self::EntryInvalid { .. } => Report::new("journal_entry_invalid")
                 .with_hint("The entry file is damaged. Other entries are unaffected and still listed."),
             Self::IdExhausted { .. } => Report::new("journal_id_exhausted")

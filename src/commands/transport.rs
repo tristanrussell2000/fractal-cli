@@ -13,6 +13,7 @@ use fractal::sap::transport::{
     TransportStatusFilter, TransportTarget, create_transport_request, list_transport_requests,
     show_transport_request,
 };
+use fractal::suggested_command::{self, writes};
 
 #[derive(Debug, Serialize)]
 pub struct TransportTaskOutput {
@@ -143,7 +144,7 @@ pub fn print_transport_create(result: &TransportCreateOutput, output: OutputForm
 }
 
 fn map_created_request(profile: String, created: CreatedTransportRequest) -> TransportCreateOutput {
-    let next_step = format!("fractal edit create --transport {} ...", created.number);
+    let next_step = format!("{} ...", writes::edit_create_in_request(&created.number));
     // A local request is reported, not refused: it already exists, and it can
     // still hold objects. What it cannot do is ever be released, and nothing
     // else in the workflow would say so until the release failed.
@@ -157,12 +158,11 @@ fn map_created_request(profile: String, created: CreatedTransportRequest) -> Tra
         )),
         // Not the same claim: the request was created but never seen, so
         // whether it has a target is unknown rather than known to be absent.
-        TransportTarget::Unknown => Some(
+        TransportTarget::Unknown => Some(format!(
             "The request was created but did not appear in your modifiable requests, so whether it \
-             has a transport target is unknown. Run `fractal transport list` to check before \
-             putting objects into it."
-                .to_owned(),
-        ),
+             has a transport target is unknown. Run `{}` to check before putting objects into it.",
+            suggested_command::transport_list()
+        )),
     };
     TransportCreateOutput {
         ok: true,

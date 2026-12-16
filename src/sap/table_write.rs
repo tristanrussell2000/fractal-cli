@@ -210,7 +210,7 @@ impl ReportableError for TableWriteError {
                 .with_hint("The entry goes in a task, not the request itself. Create one, or name a request \
                  you own a modifiable task in."),
             Self::UnknownField { table, .. } => Report::new("table_write_unknown_field")
-                .with_hint(format!("`fractal table metadata {table}` lists the fields and keys.")),
+                .with_hint(format!("`{}` lists the fields and keys.", suggested_command::table_metadata(table))),
             Self::KeyFieldNotSettable { .. } => Report::new("table_write_key_not_settable")
                 .with_hint("Changing a key means deleting the row and inserting another."),
             Self::IncompleteKey { .. } => Report::new("table_write_key_incomplete")
@@ -222,7 +222,7 @@ impl ReportableError for TableWriteError {
             Self::UnusableValue { .. } => Report::new("table_write_value_unusable")
                 .with_hint("Control characters cannot be represented in an ABAP literal."),
             Self::RowNotFound { table, .. } => Report::new("table_write_row_not_found")
-                .with_hint(format!("`fractal table metadata {table}` lists the fields and keys.")),
+                .with_hint(format!("`{}` lists the fields and keys.", suggested_command::table_metadata(table))),
             Self::RowExists { table, .. } => Report::new("table_write_row_exists")
                 .with_hint(format!("Change it with `fractal table set {table}`, or delete it first.")),
             Self::NoEnvelope { .. } => Report::new("table_write_no_envelope")
@@ -231,7 +231,8 @@ impl ReportableError for TableWriteError {
                 .with_hint(format!(
                     "Another Fractal for this SAP user, on another machine or installation, wrote the \
                      executor at the same moment. This write may or may not have landed: read the row \
-                     with `fractal table data {table}` before retrying."
+                     with `{}` before retrying.",
+                    suggested_command::table_data(table)
                 )),
         }
     }

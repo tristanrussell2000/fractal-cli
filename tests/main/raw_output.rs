@@ -81,6 +81,9 @@ async fn a_raw_read_that_fails_leaves_stdout_empty() {
 
     assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.starts_with("error ["), "{stderr}");
+    assert!(
+        stderr.contains("] on TEST (default profile; 127.0.0.1:"),
+        "{stderr}"
+    );
     assert_eq!(output.status.code(), Some(2));
 }

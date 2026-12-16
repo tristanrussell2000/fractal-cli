@@ -274,7 +274,8 @@ impl ReportableError for ServiceBindingError {
                 "SAP's answer did not have the expected shape; nothing further was sent.",
             ),
             Self::NotActive { name } => Report::new("binding_not_active").with_hint(format!(
-                "Only an active binding can be published. Activate it first with `fractal edit activate --type SRVB --name {name}`."
+                "Only an active binding can be published. Activate it first with `{}`.",
+                suggested_command::writes::edit_activate("SRVB", name)
             )),
             Self::TypeUnsupported { .. } => Report::new("binding_type_unsupported")
                 .with_hint("INA and SQL bindings have no publish step that Fractal drives."),
@@ -315,7 +316,8 @@ impl ReportableError for ServiceBindingError {
             .with_command(suggested_command::binding_show(name)),
             Self::NotPublished { name } => Report::new("binding_not_published")
                 .with_hint(format!(
-                    "Nothing answers at the service URL until it is published. Publish it with `fractal binding publish --name {name}`."
+                    "Nothing answers at the service URL until it is published. Publish it with `{}`.",
+                    suggested_command::writes::binding_publish(name)
                 ))
                 .with_command(suggested_command::binding_show(name)),
             Self::PathInvalid { .. } => Report::new("binding_path_invalid")

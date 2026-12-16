@@ -63,14 +63,16 @@ impl ReportableError for PackageAuthorizationError {
             Self::PackageNotAllowed {
                 package, patterns, ..
             } => Report::new("object_outside_edit_packages")
-                .with_hint(if patterns.is_empty() {
-                    "This profile grants no packages at all, so nothing is editable. Grant some with `fractal auth set --package <pattern>`."
-                        .to_owned()
-                } else {
-                    format!(
-                        "This profile may edit packages matching {}. The object is in {package}. Change the object, or grant its package with `fractal auth set --package <pattern>`.",
-                        patterns.join(", ")
-                    )
+                .with_hint({
+                    let grant = suggested_command::writes::auth_grant_package();
+                    if patterns.is_empty() {
+                        format!("This profile grants no packages at all, so nothing is editable. Grant some with `{grant}`.")
+                    } else {
+                        format!(
+                            "This profile may edit packages matching {}. The object is in {package}. Change the object, or grant its package with `{grant}`.",
+                            patterns.join(", ")
+                        )
+                    }
                 }),
             // Fail closed: an unproven package is not an authorized one. Show
             // the caller the metadata that failed to name it.

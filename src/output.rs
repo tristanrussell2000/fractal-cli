@@ -8,6 +8,7 @@ use clap::ValueEnum;
 use serde::Serialize;
 
 use crate::reported::Reported;
+use fractal::selected_system::SelectedSystem;
 
 /// Set once stdout can no longer be written, so the rest of the output is
 /// dropped rather than failing again.
@@ -158,6 +159,7 @@ fn print_error(error: &Reported, output: OutputFormat) {
         ok: false,
         code: error.code(),
         status: error.status(),
+        system: SelectedSystem::current(),
         message: error.message(),
         hint: error.hint(),
         suggested_command: error.suggested_command(),
@@ -165,7 +167,7 @@ fn print_error(error: &Reported, output: OutputFormat) {
     match output {
         OutputFormat::Json => print_json(&result),
         OutputFormat::Readable | OutputFormat::Raw => {
-            eprintln!("error [{}]: {}", result.code, result.message);
+            eprintln!("{}", result.headline());
             if let Some(hint) = result.hint {
                 eprintln!("hint: {hint}");
             }
@@ -177,11 +179,14 @@ fn print_error(error: &Reported, output: OutputFormat) {
 }
 
 #[derive(Debug, Serialize)]
-struct ErrorResult {
+struct ErrorResult<'a> {
     ok: bool,
     code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<u16>,
+    /// Absent when the command failed before it had a profile.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    system: Option<&'a SelectedSystem>,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<String>,
@@ -189,9 +194,63 @@ struct ErrorResult {
     suggested_command: Option<String>,
 }
 
+impl ErrorResult<'_> {
+    fn headline(&self) -> String {
+        self.system.map_or_else(
+            || format!("error [{}]: {}", self.code, self.message),
+            |system| format!("error [{}] on {system}: {}", self.code, self.message),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ErrorResult;
+    use super::{ErrorResult, SelectedSystem};
+
+    #[test]
+    fn an_error_names_the_profile_and_system_it_ran_against() {
+        let system = SelectedSystem {
+            profile: "DEV".to_owned(),
+            is_default_profile: true,
+            base_url: "https://sap.example:8001/".to_owned(),
+            client: "100".to_owned(),
+        };
+        let named = SelectedSystem {
+            is_default_profile: false,
+            ..system.clone()
+        };
+        let error = |system| ErrorResult {
+            ok: false,
+            code: "not_found",
+            status: Some(404),
+            system,
+            message: "no such object".to_owned(),
+            hint: None,
+            suggested_command: None,
+        };
+
+        assert_eq!(
+            error(Some(&system)).headline(),
+            "error [not_found] on DEV (default profile; sap.example:8001, client 100): no such object"
+        );
+        assert_eq!(
+            error(Some(&named)).headline(),
+            "error [not_found] on DEV (sap.example:8001, client 100): no such object"
+        );
+        assert_eq!(error(None).headline(), "error [not_found]: no such object");
+
+        let json = serde_json::to_value(error(Some(&system))).unwrap();
+        assert_eq!(json["profile"], "DEV");
+        assert_eq!(json["is_default_profile"], true);
+        assert_eq!(json["base_url"], "https://sap.example:8001/");
+        assert_eq!(json["client"], "100");
+        assert!(
+            serde_json::to_value(error(None))
+                .unwrap()
+                .get("profile")
+                .is_none()
+        );
+    }
 
     #[test]
     fn omits_the_suggested_command_when_no_remedy_is_derivable() {
@@ -201,6 +260,7 @@ mod tests {
             ok: false,
             code: "patch_no_change",
             status: None,
+            system: None,
             message: "the patch would not change the source".to_owned(),
             hint: Some("Use replacement text that differs from the anchor.".to_owned()),
             suggested_command: None,
@@ -218,6 +278,7 @@ mod tests {
             ok: false,
             code: "patch_anchor_not_found",
             status: None,
+            system: None,
             message: "patch find text was not found in the source".to_owned(),
             hint: Some("Copy the exact anchor.".to_owned()),
             suggested_command: Some(

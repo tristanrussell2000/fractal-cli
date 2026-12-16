@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use serde::Serialize;
 
 use crate::commands::dry_run::{ToWrite, announce};
+use crate::commands::selected_profile;
 use crate::commands::tabular::{plain_column, render_grid};
 use crate::{
     cli::{JournalClearArgs, JournalListArgs, JournalShowArgs},
@@ -28,6 +29,7 @@ use fractal::journal::store::EntryStore;
 use fractal::sap::class_include::ClassInclude;
 use fractal::sap::object_family::AdtObjectFamily;
 use fractal::sap::repository_kind::RepositoryKind;
+use fractal::suggested_command::writes;
 
 #[derive(Debug, Serialize)]
 pub struct JournalListOutput {
@@ -267,12 +269,6 @@ fn policy_from(args: &JournalClearArgs) -> RetentionPolicy {
     }
 }
 
-fn selected_profile(explicit_profile: Option<&str>) -> Result<(String, config::Profile), Reported> {
-    let loaded = config::load()?;
-    let (name, profile) = config::resolve_profile(&loaded.config, explicit_profile)?;
-    Ok((name.to_owned(), profile.clone()))
-}
-
 /// The stores to read: this profile's system, or every system on the machine.
 fn stores(profile: &config::Profile, all_systems: bool) -> Result<Vec<EntryStore>, Reported> {
     if all_systems {
@@ -317,39 +313,26 @@ fn restore_recipe(entry: &JournalEntry, blobs: &BlobStore) -> Option<RestoreReci
         .or_else(|| object.stream(Stream::Include(ClassInclude::Main)))?;
     let content = primary.sha256().map(|sha256| blobs.path_of(sha256));
 
-    let mut steps = vec![format!(
-        "fractal edit create --type {object_type} --name {name} --package {} --description '{}'{}",
-        // Named as unknown rather than guessed: a create against the wrong
-        // package is a new object in the wrong place.
-        package.as_deref().unwrap_or("<package>"),
-        description.as_deref().unwrap_or("<description>"),
-        if entry.transport.is_some() {
-            " --transport <request>"
-        } else {
-            ""
-        }
-    )];
-    let (write, file) = match object.family() {
-        AdtObjectFamily::Source(_) => ("edit set", "--source-file"),
-        AdtObjectFamily::Metadata(_) => ("edit set-xml", "--xml-file"),
-    };
-    // A match, not `map_or_else`: each arm carries a note that would have to
-    // move out of line into a closure.
-    #[allow(clippy::option_if_let_else)]
-    steps.push(match &content {
-        // The blob path lives under the OS data directory, which has spaces in
-        // it on macOS and Windows, so it is quoted to stay copy-pasteable.
-        Some(path) => format!(
-            "fractal {write} --type {object_type} --name {name} {file} '{}'",
-            path.display()
-        ),
-        None => {
-            "the content is no longer in the journal, so there is nothing to write back".to_owned()
-        }
-    });
-    steps.push(format!(
-        "fractal edit activate --type {object_type} --name {name}"
-    ));
+    // Unknown fields are named as unknown rather than guessed: a create against
+    // the wrong package is a new object in the wrong place.
+    let create = writes::edit_create(
+        object_type,
+        name,
+        package.as_deref(),
+        description.as_deref(),
+        entry.transport.is_some(),
+    );
+    let write = content.as_ref().map_or_else(
+        || "the content is no longer in the journal, so there is nothing to write back".to_owned(),
+        |path| {
+            let path = path.display().to_string();
+            match object.family() {
+                AdtObjectFamily::Source(_) => writes::edit_set(object_type, name, Some(&path)),
+                AdtObjectFamily::Metadata(_) => writes::edit_set_xml(object_type, name, &path),
+            }
+        },
+    );
+    let steps = vec![create, write, writes::edit_activate(object_type, name)];
 
     let mut warnings = Vec::new();
     if entry.transport.is_some() {
@@ -768,7 +751,7 @@ mod tests {
     #[test]
     fn a_deletion_recipe_names_the_package_the_description_and_the_content() {
         let dir = tempfile::tempdir().unwrap();
-        let blobs = BlobStore::new(dir.path().join("blobs"));
+        let blobs = BlobStore::new(dir.path().join("with space/blobs"));
         let sha256 = blobs.put("REPORT zsample.").unwrap();
         let entry = deletion("ZSAMPLE", "PROG", |_| ContentRef::Sha256(sha256.clone()));
 
@@ -779,7 +762,7 @@ mod tests {
             "{:?}",
             recipe.steps
         );
-        assert!(recipe.steps[0].contains("--description 'Sample'"));
+        assert!(recipe.steps[0].contains("--description Sample"));
         assert!(recipe.steps[1].contains(&sha256));
         // A copy-pasteable line: the flag keeps its value, and the path is
         // quoted because the OS data directory has spaces in it.
