@@ -11,6 +11,7 @@ use super::{
     transport_check::{TransportRefusal, explain_refusal, is_transport_refusal},
 };
 use crate::reportable_error::{Report, ReportableError};
+use crate::source_change::LineEnding;
 
 const STATEFUL_SESSION_HEADER: &str = "X-sap-adt-sessiontype";
 const LOCK_RESULT_MEDIA_TYPE: &str =
@@ -374,11 +375,13 @@ pub(super) async fn attach_adt_object_to_transport(
     release_or_log_off(sap, object_uri, &lock).await
 }
 
+/// Writes LF `source` with the line endings its object is stored with.
 pub(super) async fn write_adt_source(
     sap: &mut SapClient,
     identity: &EditableAdtSourceIdentity,
     lock: &AdtObjectLock,
     source: &str,
+    line_ending: LineEnding,
 ) -> Result<(), AdtEditSessionError> {
     let mut headers = stateful_session_headers();
     headers.insert(
@@ -390,7 +393,12 @@ pub(super) async fn write_adt_source(
         query.push(("corrNr", transport));
     }
     match sap
-        .put_text(&identity.source_uri, &query, source, headers)
+        .put_text(
+            &identity.source_uri,
+            &query,
+            &line_ending.restore(source),
+            headers,
+        )
         .await
     {
         Ok(_) => Ok(()),

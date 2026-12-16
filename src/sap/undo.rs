@@ -59,7 +59,7 @@ use crate::journal::entry::{
 };
 use crate::journal::recorder::Journal;
 use crate::reportable_error::{Report, ReportableError};
-use crate::source_change::{SourceChangePlanError, source_sha256};
+use crate::source_change::{LineEnding, SourceChangePlanError, source_sha256};
 use crate::suggested_command;
 
 /// What undoing one stream involves.
@@ -353,7 +353,13 @@ pub async fn plan_activation_undo(
             Some(sha256) => Some(blobs.read(sha256)?),
             None => None,
         };
-        let current = current_active_content(sap, &identity, stream).await?;
+        let recorded = [
+            restore_sha256.as_deref(),
+            images.active_after.as_ref().and_then(ContentRef::sha256),
+        ];
+        let current_active_sha256 = current_active_content(sap, &identity, stream)
+            .await?
+            .map(|content| sha256_as_recorded(&content, &recorded));
         streams.push(StreamUndo {
             stream,
             restore,
@@ -361,7 +367,7 @@ pub async fn plan_activation_undo(
             restore_inactive,
             restore_inactive_sha256,
             expected_active: images.active_after.clone(),
-            current_active_sha256: current.as_deref().map(source_sha256),
+            current_active_sha256,
         });
     }
 
@@ -577,13 +583,25 @@ async fn pending_work_at_risk(
             .unwrap_or_default();
         let current = current_inactive_content(sap, identity, stream)
             .await?
-            .as_deref()
-            .map(source_sha256);
+            .map(|content| sha256_as_recorded(&content, &survives));
         if !survives.contains(&current.as_deref()) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The SHA-256 of `content`, in the form the entry recorded it.
+///
+/// Entries up to 0.17 hold the hash of the CRLF text SAP stores; later ones
+/// hold the hash of the LF text Fractal reads.
+fn sha256_as_recorded(content: &str, recorded: &[Option<&str>]) -> String {
+    let crlf = source_sha256(&LineEnding::CrLf.restore(content));
+    if recorded.contains(&Some(crlf.as_str())) {
+        crlf
+    } else {
+        source_sha256(content)
+    }
 }
 
 fn is_class(identity: &AdtObjectIdentity) -> bool {

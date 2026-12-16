@@ -6,13 +6,15 @@ use super::edit_object_identity::EditObjectIdentityOutput;
 use crate::{
     cli::EditSourceReadArgs,
     commands::connect,
-    output::{OutputFormat, print_json},
+    output::{OutputFormat, print_json, print_raw},
     reported::Reported,
 };
+use fractal::sap::class_include::{ClassInclude, behavior_pool_note};
 use fractal::sap::editable_source::{
     AdtSourceReadResult, EditableAdtObjectType, read_adt_include_source_for_edit,
     read_adt_source_for_edit,
 };
+use fractal::suggested_command;
 
 #[derive(Debug, Serialize)]
 pub struct EditSourceReadOutput {
@@ -23,6 +25,9 @@ pub struct EditSourceReadOutput {
     requested_version: String,
     bytes: usize,
     sha256: String,
+    /// Something about this source an agent would not expect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
     source: String,
 }
 
@@ -56,6 +61,11 @@ pub fn print_edit_source_read(result: &EditSourceReadOutput, output: OutputForma
         return;
     }
 
+    if matches!(output, OutputFormat::Raw) {
+        print_raw(&result.source, result.note.as_deref());
+        return;
+    }
+
     out!("{}", render_edit_source_readable(result));
 }
 
@@ -63,6 +73,16 @@ fn map_edit_source_read_result(
     profile: String,
     result: AdtSourceReadResult,
 ) -> EditSourceReadOutput {
+    let note = behavior_pool_note(
+        result.identity.include,
+        &result.snapshot.source,
+        &suggested_command::edit_read(
+            result.identity.object_type.as_str(),
+            &result.identity.name,
+            Some(ClassInclude::Implementations.as_str()),
+            result.requested_version.as_str(),
+        ),
+    );
     EditSourceReadOutput {
         ok: true,
         profile,
@@ -70,6 +90,7 @@ fn map_edit_source_read_result(
         requested_version: result.requested_version.as_str().to_owned(),
         bytes: result.snapshot.bytes,
         sha256: result.snapshot.sha256,
+        note,
         source: result.snapshot.source,
     }
 }
@@ -97,6 +118,9 @@ fn render_edit_source_readable(result: &EditSourceReadOutput) -> String {
     );
     let _ = writeln!(output, "bytes: {}", result.bytes);
     let _ = writeln!(output, "sha256: {}", result.sha256);
+    if let Some(note) = &result.note {
+        let _ = writeln!(output, "note: {note}");
+    }
     output.push_str("\nsource:\n");
     output.push_str(&result.source);
     output
@@ -110,6 +134,7 @@ mod tests {
     use super::*;
     use crate::cli::{Cli, Command, EditCommand, VersionArg};
     use fractal::sap::editable_source::{AdtSourceSnapshot, EditableAdtSourceIdentity};
+    use fractal::source_change::LineEnding;
 
     fn read_args(cli: Cli) -> EditSourceReadArgs {
         let Command::Edit {
@@ -204,7 +229,7 @@ mod tests {
 
     #[test]
     fn maps_json_fields_and_preserves_source_in_readable_output() {
-        let source = "CLASS zcl_example DEFINITION.\r\nENDCLASS.";
+        let source = "CLASS zcl_example DEFINITION.\nENDCLASS.";
         let result = map_edit_source_read_result(
             "development".to_owned(),
             AdtSourceReadResult {
@@ -216,6 +241,7 @@ mod tests {
                     include: Some(fractal::sap::class_include::ClassInclude::Main),
                 },
                 requested_version: AdtVersion::Active,
+                line_ending: LineEnding::Lf,
                 snapshot: AdtSourceSnapshot::from_parts(
                     source.to_owned(),
                     "a".repeat(64),
@@ -236,5 +262,6 @@ mod tests {
         assert!(rendered.contains("requested version: active"));
         assert!(rendered.contains("sha256: "));
         assert!(rendered.ends_with(source));
+        assert!(json.get("note").is_none());
     }
 }

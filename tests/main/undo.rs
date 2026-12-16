@@ -288,6 +288,42 @@ async fn an_unchanged_object_can_be_undone_and_the_plan_says_what_it_would_do() 
 }
 
 #[tokio::test]
+async fn an_entry_recorded_with_crlf_is_not_stale() {
+    let crlf = |source: &str| source.replace('\n', "\r\n");
+    let server = MockServer::start().await;
+    forbid_writes(&server).await;
+    // The pending version is the one the undo puts back, so it is not at risk.
+    Mock::given(method("GET"))
+        .and(path(CLASS_SOURCE_URI))
+        .and(query_param("version", "inactive"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(crlf(PENDING)))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(CLASS_SOURCE_URI))
+        .and(query_param("version", "active"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(crlf(ACTIVATED)))
+        .mount(&server)
+        .await;
+    mount_inactive_list_sequence(&server, &[true]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let journal = journal(&dir);
+    let entry = recorded(
+        &journal,
+        class(),
+        Some(&crlf(PREVIOUS_ACTIVE)),
+        Some(&crlf(PENDING)),
+        &crlf(ACTIVATED),
+    );
+
+    let plan = plan(&server, &journal, entry, false).await.unwrap();
+
+    assert!(plan.matches_recorded_state());
+    assert!(!plan.pending_work_at_risk);
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn an_entry_with_no_pending_work_leaves_the_inactive_layer_alone() {
     let server = MockServer::start().await;
     forbid_writes(&server).await;

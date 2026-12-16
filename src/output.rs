@@ -49,6 +49,15 @@ macro_rules! outln {
 pub enum OutputFormat {
     Json,
     Readable,
+    /// Only the source or document itself on stdout: what `--raw` selects.
+    #[value(skip)]
+    Raw,
+}
+
+impl OutputFormat {
+    pub const fn or_raw(self, raw: bool) -> Self {
+        if raw { Self::Raw } else { self }
+    }
 }
 
 pub fn default_output_format() -> OutputFormat {
@@ -136,6 +145,14 @@ pub fn print_json<T: Serialize>(result: &T) {
     );
 }
 
+/// Prints `text` exactly, and what a reader should know about it on stderr.
+pub fn print_raw(text: &str, note: Option<&str>) {
+    out!("{text}");
+    if let Some(note) = note {
+        eprintln!("note: {note}");
+    }
+}
+
 fn print_error(error: &Reported, output: OutputFormat) {
     let result = ErrorResult {
         ok: false,
@@ -147,7 +164,7 @@ fn print_error(error: &Reported, output: OutputFormat) {
     };
     match output {
         OutputFormat::Json => print_json(&result),
-        OutputFormat::Readable => {
+        OutputFormat::Readable | OutputFormat::Raw => {
             eprintln!("error [{}]: {}", result.code, result.message);
             if let Some(hint) = result.hint {
                 eprintln!("hint: {hint}");

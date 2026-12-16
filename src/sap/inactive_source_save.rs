@@ -1,4 +1,4 @@
-use crate::source_change::source_sha256;
+use crate::source_change::{LineEnding, source_sha256};
 
 use super::{
     adt_version::AdtVersion,
@@ -118,11 +118,11 @@ async fn plan_and_write_while_locked<M, E, F>(
 where
     F: FnOnce(&AdtSourceSnapshot) -> Result<PlannedInactiveSourceChange<M>, E>,
 {
-    let original = match source {
+    let (original, line_ending) = match source {
         TargetSource::Exists => {
             read_adt_source_in_stateful_session(sap, identity, AdtVersion::Inactive)
                 .await
-                .map(|read| read.snapshot)
+                .map(|read| (read.snapshot, read.line_ending))
                 .map_err(InactiveSourceSaveError::LockedSourceRead)?
         }
         // A new include is empty: nothing to read, and nothing for a caller's
@@ -132,11 +132,12 @@ where
             create_class_include(sap, &identity.object_uri, lock, include)
                 .await
                 .map_err(InactiveSourceSaveError::Session)?;
-            AdtSourceSnapshot::from_parts(String::new(), source_sha256(""), 0)
+            let empty = AdtSourceSnapshot::from_parts(String::new(), source_sha256(""), 0);
+            (empty, LineEnding::Lf)
         }
     };
     let change = planner(&original).map_err(InactiveSourceSaveError::Plan)?;
-    write_adt_source(sap, identity, lock, &change.proposed.source)
+    write_adt_source(sap, identity, lock, &change.proposed.source, line_ending)
         .await
         .map_err(InactiveSourceSaveError::Session)?;
     Ok((original, change))

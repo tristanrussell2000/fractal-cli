@@ -11,7 +11,11 @@ use super::{
     repository_kind::{AdtObjectType, RepositoryKind},
 };
 use crate::reportable_error::{Report, ReportableError};
-use crate::{pattern::glob_matches, source_change::source_sha256, suggested_command};
+use crate::{
+    pattern::glob_matches,
+    source_change::{LineEnding, source_sha256, to_lf},
+    suggested_command,
+};
 
 const SOURCE_SUFFIX: &str = "/source/main";
 
@@ -135,10 +139,12 @@ impl TryFrom<RepositoryKind> for EditableAdtObjectType {
 pub struct AdtSourceReadResult {
     pub identity: EditableAdtSourceIdentity,
     pub requested_version: AdtVersion,
+    /// How SAP stores it; `snapshot` is LF text.
+    pub line_ending: LineEnding,
     pub snapshot: AdtSourceSnapshot,
 }
 
-/// Exact source bytes and revision metadata observed at one workflow stage.
+/// Source, as LF text, and revision metadata observed at one workflow stage.
 ///
 /// The three values always travel together — a hash is meaningless without the
 /// bytes it was taken over — so mutation results report a snapshot per stage
@@ -400,7 +406,7 @@ impl ReportableError for AdtSourceReadError {
 
 /// Fetches the complete active or inactive source for a constrained ADT object.
 ///
-/// The SHA-256 is calculated over the exact valid UTF-8 bytes returned by SAP.
+/// The source is returned as LF text, and its size and SHA-256 are that text's.
 /// Object names are mapped to known ADT roots rather than accepted as arbitrary
 /// request paths.
 ///
@@ -473,8 +479,7 @@ pub(super) async fn read_adt_source(
                 source,
             },
         })?;
-    let bytes = response_bytes.len();
-    let source = String::from_utf8(response_bytes).map_err(|source| {
+    let stored = String::from_utf8(response_bytes).map_err(|source| {
         AdtSourceReadError::InvalidSourceEncoding {
             object_type: identity.object_type.as_str(),
             name: identity.name.clone(),
@@ -482,13 +487,15 @@ pub(super) async fn read_adt_source(
         }
     })?;
 
+    let source = to_lf(&stored);
     Ok(AdtSourceReadResult {
         identity: identity.clone(),
         requested_version: version,
+        line_ending: LineEnding::of(&stored),
         snapshot: AdtSourceSnapshot {
             sha256: source_sha256(&source),
+            bytes: source.len(),
             source,
-            bytes,
         },
     })
 }

@@ -86,6 +86,12 @@ pub fn object_xml(uri: &str) -> String {
     format!("fractal object xml {uri}")
 }
 
+/// Reads one of a class's source streams by the class's URI.
+#[must_use]
+pub fn object_source_include(uri: &str, include: &str, version: &str) -> String {
+    format!("fractal object source {uri} --include {include} --version {version}")
+}
+
 /// Retrieves the document a staged write left behind, which the default read
 /// does not show.
 #[must_use]

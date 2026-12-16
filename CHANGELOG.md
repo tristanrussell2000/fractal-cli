@@ -2,8 +2,26 @@
 
 ## Unreleased
 
+### Added
+
+- **`--raw` on `edit read`, `object source` and `object xml` prints only the source or XML**, ready
+  for `> file`. Errors and notes go to stderr, so a failed read leaves the file empty. It takes
+  precedence over `--output`. The SHA-256 of a saved `edit read --raw` is the one
+  `--expected-sha256` takes.
+- **Reading a behaviour pool's main source says where its code is.** The main source is a stub, so
+  `edit read` and `object source` name the command that reads the `implementations` include: in
+  `note` in JSON, on a `note:` line otherwise.
+
 ### Changed
 
+- **Source is LF text everywhere.** Fractal converts it as it reads and writes it back with the line
+  endings SAP stores, so `edit set` and `edit patch` take either kind and no longer change an
+  object's. Sizes, offsets and SHA-256s are of the LF text: a hash noted from an earlier version no
+  longer matches a source stored with CRLF, so read it again. Journal entries from earlier versions
+  can still be undone. `edit patch` no longer reports `line_endings_adapted_to`.
+- `edit set` answers `source_replacement_no_change` when only line endings or trailing blank space
+  differ, instead of staging an unchanged source. SAP adding or dropping a trailing line break no
+  longer counts as SAP changing what was sent.
 - **A command that failed on something underneath it passes on what that failure knows.** More
   failures carry a `suggested_command`: `system test` when SAP could not be reached or refused the
   login, `transport show` when another request holds a message class, and for `table insert`, `set`,

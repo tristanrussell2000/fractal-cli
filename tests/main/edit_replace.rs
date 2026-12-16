@@ -112,7 +112,7 @@ async fn mount_source_sequence(server: &MockServer, stored_source: &'static str)
 
 #[tokio::test]
 async fn replaces_complete_source_under_lock_and_reports_sap_normalization() {
-    const NORMALIZED_SOURCE: &str = "REPORT zsample.\r\nWRITE 'after'.\r\n";
+    const NORMALIZED_SOURCE: &str = "REPORT ZSAMPLE.\nWRITE 'after'.\n";
     let server = MockServer::start().await;
     mount_csrf_session(&server).await;
     mount_lock(&server, None).await;
@@ -198,6 +198,44 @@ async fn previews_complete_source_with_one_read_and_no_mutating_requests() {
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method.as_str(), "GET");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_source_stored_with_crlf_is_written_back_with_crlf() {
+    let server = MockServer::start().await;
+    mount_csrf_session(&server).await;
+    mount_lock(&server, None).await;
+    let stored = REPLACEMENT_SOURCE.replace('\n', "\r\n");
+    SESSION
+        .source_read("inactive")
+        .respond_with(SequentialResponses::sources(&[
+            &ORIGINAL_SOURCE.replace('\n', "\r\n"),
+            &stored,
+        ]))
+        .expect(2)
+        .mount(&server)
+        .await;
+    SESSION
+        .source_write(None)
+        .and(body_string(stored))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    mount_unlock(&server, 200).await;
+    let mut request = replacement_request();
+    // The hash of the LF text a caller saved is the one to assert.
+    request.expected_sha256 = Some(source_sha256(ORIGINAL_SOURCE));
+
+    let profile = profile(server.uri());
+    let mut client = SapClient::new(&profile, "password".to_owned()).unwrap();
+    let result = replace_adt_source_atomically(&mut client, &profile.edit_policy(), &request)
+        .await
+        .unwrap();
+
+    assert_eq!(result.stored.source, REPLACEMENT_SOURCE);
+    assert!(!result.sap_normalized_source);
     server.verify().await;
 }
 

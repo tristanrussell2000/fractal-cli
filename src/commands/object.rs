@@ -4,14 +4,16 @@ use serde::Serialize;
 
 use crate::cli::{SearchArgs, SourceArgs, UriArgs, UsagesArgs, VersionArg, XmlArgs};
 use crate::commands::{connect, render_version, tabular};
-use crate::output::{OutputFormat, print_json};
+use crate::output::{OutputFormat, print_json, print_raw};
 use crate::reported::Reported;
 use fractal::sap::{
+    class_include::{ClassInclude, behavior_pool_note},
     object_search::{ObjectSearchOptions, search_objects},
     object_source::ByteRangeOptions,
     object_usages::get_object_usages,
     repository_kind::RepositoryKind,
 };
+use fractal::suggested_command;
 
 #[derive(Debug, Serialize)]
 pub struct ObjectSearchResultOutput {
@@ -71,6 +73,9 @@ pub struct ObjectSourceResultOutput {
     start_line: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     end_line: Option<u32>,
+    /// Something about this source an agent would not expect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
     source: String,
 }
 
@@ -254,14 +259,21 @@ pub async fn object_source(
     // A second request, because the source response cannot answer this: the
     // headers for both layers are identical on an object that has only one.
     let layer = fractal::sap::object_source::read_source_layer(&client, &target, version).await?;
+    let note = behavior_pool_note(
+        target.include,
+        &result.content,
+        &suggested_command::object_source_include(
+            &target.object_uri,
+            ClassInclude::Implementations.as_str(),
+            version_name(args.version),
+        ),
+    );
 
     Ok(ObjectSourceResultOutput {
         ok: true,
         profile: profile_name,
         uri: target.object_uri,
-        include: target
-            .include
-            .map(fractal::sap::class_include::ClassInclude::as_str),
+        include: target.include.map(ClassInclude::as_str),
         source_uri: target.source_uri,
         start_byte: result.start_byte,
         end_byte: result.end_byte,
@@ -274,6 +286,7 @@ pub async fn object_source(
         method: None,
         start_line: None,
         end_line: None,
+        note,
         source: result.content,
     })
 }
@@ -534,7 +547,7 @@ async fn object_method_source(
     method: &str,
     version: fractal::sap::adt_version::AdtVersion,
 ) -> Result<ObjectSourceResultOutput, Reported> {
-    use fractal::sap::{class_include::ClassInclude, object_source, outline};
+    use fractal::sap::{object_source, outline};
 
     let object = object_source::resolve_source_target(&args.uri, None)?;
     let outline = outline::get_outline(client, &object.object_uri, version).await?;
@@ -573,6 +586,7 @@ async fn object_method_source(
         method: Some(method.to_ascii_uppercase()),
         start_line: Some(range.start),
         end_line: Some(range.end),
+        note: None,
         source,
     })
 }
@@ -580,6 +594,11 @@ async fn object_method_source(
 pub fn print_object_source(result: &ObjectSourceResultOutput, output: OutputFormat) {
     if matches!(output, OutputFormat::Json) {
         print_json(result);
+        return;
+    }
+
+    if matches!(output, OutputFormat::Raw) {
+        print_raw(&result.source, result.note.as_deref());
         return;
     }
 
@@ -615,6 +634,9 @@ fn render_object_source_readable(result: &ObjectSourceResultOutput) -> String {
                 .map_or_else(|| "-".to_owned(), |offset| offset.to_string())
         );
     }
+    if let Some(note) = &result.note {
+        let _ = writeln!(output, "note: {note}");
+    }
     if let (Some(method), Some(start), Some(end)) =
         (&result.method, result.start_line, result.end_line)
     {
@@ -634,6 +656,11 @@ fn render_object_source_readable(result: &ObjectSourceResultOutput) -> String {
 pub fn print_object_xml(result: &ObjectXmlResultOutput, output: OutputFormat) {
     if matches!(output, OutputFormat::Json) {
         print_json(result);
+        return;
+    }
+
+    if matches!(output, OutputFormat::Raw) {
+        print_raw(&result.xml, None);
         return;
     }
 
@@ -1060,6 +1087,7 @@ mod tests {
             method: None,
             start_line: None,
             end_line: None,
+            note: None,
             source: "CLASS zcl_sample DEFINITION.".to_owned(),
         };
 
@@ -1093,6 +1121,7 @@ mod tests {
             method: Some("SUM".to_owned()),
             start_line: Some(9),
             end_line: Some(11),
+            note: None,
             source: "  METHOD sum.\n    result = 1.\n  ENDMETHOD.\n".to_owned(),
         };
         let text = render_object_source_readable(&result);
@@ -1122,6 +1151,7 @@ mod tests {
             method: None,
             start_line: None,
             end_line: None,
+            note: None,
             source: "REPORT".to_owned(),
         };
 

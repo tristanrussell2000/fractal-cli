@@ -24,7 +24,7 @@ use super::{
     worklist::{AdtInactiveSourceProbeError, read_worklist},
 };
 use crate::reportable_error::{Report, ReportableError};
-use crate::source_change::same_except_trailing_whitespace;
+use crate::source_change::same_source;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdtInactiveSourceDiscardRequest {
@@ -285,10 +285,7 @@ pub async fn discard_inactive_adt_source(
                 },
             ));
         };
-        if !same_except_trailing_whitespace(
-            &active_after.source,
-            &stream.active_before.snapshot.source,
-        ) {
+        if !same_source(&active_after.source, &stream.active_before.snapshot.source) {
             return Err(abandoned(
                 AdtInactiveSourceDiscardError::ActiveSourceChanged {
                     identity: Box::new(stream.identity),
@@ -415,18 +412,23 @@ async fn restore_stream_while_locked(
     let inactive_before =
         inactive_before.map_err(AdtInactiveSourceDiscardError::InactiveSourceRead)?;
 
-    write_adt_source(sap, &identity, lock, &active_before.snapshot.source)
-        .await
-        .map_err(AdtInactiveSourceDiscardError::Session)?;
+    write_adt_source(
+        sap,
+        &identity,
+        lock,
+        &active_before.snapshot.source,
+        active_before.line_ending,
+    )
+    .await
+    .map_err(AdtInactiveSourceDiscardError::Session)?;
     let restored_inactive =
         read_adt_source_in_stateful_session(sap, &identity, AdtVersion::Inactive)
             .await
             .map_err(AdtInactiveSourceDiscardError::RestoredSourceRead)?;
 
     // Exact but for trailing whitespace: writing a class include's generated
-    // template back has been seen to drop its trailing line break. A
-    // line-ending change still refuses.
-    if !same_except_trailing_whitespace(
+    // template back has been seen to drop its trailing line break.
+    if !same_source(
         &restored_inactive.snapshot.source,
         &active_before.snapshot.source,
     ) {

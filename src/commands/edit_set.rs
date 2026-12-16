@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(preview_json["activated"], false);
         assert_eq!(preview_json["stored_source"], serde_json::Value::Null);
 
-        let stored = "REPORT zsample.\r\nWRITE 'after'.\r\n";
+        let stored = "REPORT ZSAMPLE.\nWRITE 'after'.\n";
         let applied = map_applied_set(
             "development".to_owned(),
             "replacement.abap".to_owned(),

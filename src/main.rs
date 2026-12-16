@@ -184,7 +184,7 @@ async fn run(cli: &Cli, output: OutputFormat) -> i32 {
             run_and_print_with_async(
                 || object_source(cli.profile.as_deref(), args),
                 print_object_source,
-                output,
+                output.or_raw(args.raw),
             )
             .await
         }
@@ -194,7 +194,7 @@ async fn run(cli: &Cli, output: OutputFormat) -> i32 {
             run_and_print_with_async(
                 || object_xml(cli.profile.as_deref(), args),
                 print_object_xml,
-                output,
+                output.or_raw(args.raw),
             )
             .await
         }
@@ -538,7 +538,7 @@ async fn run(cli: &Cli, output: OutputFormat) -> i32 {
             run_and_print_with_async(
                 || edit_source_read(cli.profile.as_deref(), args),
                 print_edit_source_read,
-                output,
+                output.or_raw(args.raw),
             )
             .await
         }

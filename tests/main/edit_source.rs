@@ -31,13 +31,14 @@ fn profile(base_url: String) -> Profile {
 }
 
 #[tokio::test]
-async fn fetches_complete_active_class_source_with_exact_hash_metadata() {
+async fn fetches_complete_active_class_source_as_lf_with_its_hash() {
     let server = MockServer::start().await;
-    let source = "CLASS zcl_example IMPLEMENTATION.\r\n  \" café\r\nENDCLASS.\r\n";
+    let stored = "CLASS zcl_example IMPLEMENTATION.\r\n  \" café\r\nENDCLASS.\r\n";
+    let source = "CLASS zcl_example IMPLEMENTATION.\n  \" café\nENDCLASS.\n";
     Mock::given(method("GET"))
         .and(path("/sap/bc/adt/oo/classes/zcl_example/source/main"))
         .and(query_param("version", "active"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(source.as_bytes()))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(stored.as_bytes()))
         .expect(1)
         .mount(&server)
         .await;
@@ -186,7 +187,7 @@ async fn preserves_sap_errors_from_the_source_request() {
 async fn reads_a_class_include_at_its_own_uri() {
     let server = MockServer::start().await;
     let source =
-        "CLASS lhc_sample DEFINITION INHERITING FROM cl_abap_behavior_handler.\r\nENDCLASS.\r\n";
+        "CLASS lhc_sample DEFINITION INHERITING FROM cl_abap_behavior_handler.\nENDCLASS.\n";
     Mock::given(method("GET"))
         .and(path(
             "/sap/bc/adt/oo/classes/zcl_example/includes/implementations",

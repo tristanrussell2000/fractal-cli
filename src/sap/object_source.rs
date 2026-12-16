@@ -18,7 +18,7 @@ use super::{
     metadata_document::{declared_version, document_version, strip_navigation_links},
 };
 use crate::reportable_error::{Report, ReportableError};
-use crate::source_change::source_sha256;
+use crate::source_change::{source_sha256, to_lf};
 use crate::suggested_command;
 
 /// A failure while retrieving object source or metadata XML.
@@ -177,7 +177,8 @@ pub fn resolve_source_target(
 
 /// Fetches an ADT object's complete source and returns a locally paged byte range.
 ///
-/// The HTTP response is fetched in full; `offset` and `limit` are applied locally.
+/// The HTTP response is fetched in full and converted to LF; `offset` and
+/// `limit` are applied to that text.
 /// Byte boundaries are adjusted so returned text remains valid UTF-8.
 ///
 /// # Errors
@@ -193,7 +194,7 @@ pub async fn get_source(
     let source = sap
         .get_text_with_query(&target.source_uri, &[("version", version.as_str())])
         .await?;
-    page_text(&source, options)
+    page_text(&to_lf(&source), options)
 }
 
 /// Fetches raw ADT metadata XML for an object URI.

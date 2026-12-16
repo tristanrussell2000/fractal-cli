@@ -71,6 +71,8 @@ mod package_lifecycle;
 mod package_tree;
 #[path = "main/query.rs"]
 mod query;
+#[path = "main/raw_output.rs"]
+mod raw_output;
 #[path = "main/sap_client.rs"]
 mod sap_client;
 #[path = "main/service_binding.rs"]

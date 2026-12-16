@@ -18,6 +18,31 @@ pub enum ClassInclude {
     Testclasses,
 }
 
+/// What to tell a caller who read a behaviour pool's `main`: its code is in
+/// another stream, which the stub SAP serves here does not say.
+#[must_use]
+pub fn behavior_pool_note(
+    include: Option<ClassInclude>,
+    source: &str,
+    read_implementations: &str,
+) -> Option<String> {
+    if include != Some(ClassInclude::Main) {
+        return None;
+    }
+    let words: Vec<String> = source
+        .split_whitespace()
+        .map(str::to_ascii_uppercase)
+        .collect();
+    words
+        .windows(3)
+        .any(|words| words == ["FOR", "BEHAVIOR", "OF"])
+        .then(|| {
+            format!(
+                "This class is a behaviour pool: its handler and saver classes are in the implementations include. Run `{read_implementations}` to read them."
+            )
+        })
+}
+
 const INCLUDES_SEGMENT: &str = "/includes/";
 const MAIN_SOURCE_SUFFIX: &str = "/source/main";
 
@@ -97,6 +122,24 @@ mod tests {
     use super::*;
 
     const CLASS: &str = "/sap/bc/adt/oo/classes/zcl_sample";
+
+    #[test]
+    fn only_a_behaviour_pools_main_gets_the_note() {
+        let pool =
+            "CLASS zbp_x DEFINITION PUBLIC ABSTRACT FINAL\n  FOR BEHAVIOR\n  OF zi_x.\nENDCLASS.";
+        let note = |include, source| behavior_pool_note(include, source, "fractal read-it");
+        assert!(
+            note(Some(ClassInclude::Main), pool)
+                .unwrap()
+                .contains("`fractal read-it`")
+        );
+        assert_eq!(note(Some(ClassInclude::Implementations), pool), None);
+        assert_eq!(note(None, pool), None);
+        assert_eq!(
+            note(Some(ClassInclude::Main), "CLASS zcl_x DEFINITION."),
+            None
+        );
+    }
 
     #[test]
     fn main_is_the_source_main_stream_and_the_rest_are_includes() {

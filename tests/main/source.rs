@@ -82,6 +82,32 @@ async fn fetches_complete_source_and_pages_utf8_safely() {
 }
 
 #[tokio::test]
+async fn pages_the_lf_text() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/sap/bc/adt/oo/classes/zcl_test/source/main"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("a.\r\nb.\r\n"))
+        .mount(&server)
+        .await;
+
+    let client = SapClient::new(&profile(server.uri()), "password".to_owned()).unwrap();
+    let page = get_source(
+        &client,
+        &target("/sap/bc/adt/oo/classes/zcl_test"),
+        AdtVersion::Active,
+        ByteRangeOptions {
+            offset: 3,
+            limit: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(page.content, "b.\n");
+    assert_eq!(page.total_bytes, 6);
+}
+
+#[tokio::test]
 async fn rejects_invalid_source_uris_before_http() {
     let error = resolve_source_target("not-an-adt-uri", None).unwrap_err();
     assert!(matches!(

@@ -24,7 +24,7 @@ use super::{
 use crate::reportable_error::{Report, ReportableError};
 use crate::source_change::{
     SourceChangePlanError, SourceReplacementPlan, plan_source_replacement,
-    plan_source_replacement_allowing_blank, source_sha256,
+    plan_source_replacement_allowing_blank, same_source, source_sha256,
 };
 
 /// One complete source replacement to preview or save as inactive source.
@@ -259,7 +259,7 @@ pub async fn replace_adt_source_atomically(
     .map_err(|error| map_replacement_save_error(error, &target.identity))?;
     let identity = target.identity;
     let transport = target.transport;
-    let sap_normalized_source = saved.stored.source != saved.proposed.source;
+    let sap_normalized_source = !same_source(&saved.stored.source, &saved.proposed.source);
 
     Ok(AdtSourceReplacementWriteResult {
         identity,

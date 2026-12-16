@@ -1037,6 +1037,10 @@ pub struct EditSourceReadArgs {
     /// the global class.
     #[arg(long, value_enum)]
     pub(crate) include: Option<ClassIncludeArg>,
+    /// Print only the source, ready to redirect into a file. Errors and
+    /// notes go to stderr. Takes precedence over --output.
+    #[arg(long, default_value_t = false)]
+    pub(crate) raw: bool,
 }
 
 /// Which stored layer of an object to read. Shared by every command that
@@ -1368,6 +1372,10 @@ pub struct SourceArgs {
     /// `LCL_Y=>NAME` for a local class's. Classes only.
     #[arg(long, conflicts_with_all = ["include", "offset", "limit"])]
     pub(crate) method: Option<String>,
+    /// Print only the source, ready to redirect into a file. Errors and
+    /// notes go to stderr. Takes precedence over --output.
+    #[arg(long, default_value_t = false, conflicts_with_all = ["offset", "limit"])]
+    pub(crate) raw: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1450,6 +1458,10 @@ pub struct XmlArgs {
     /// Maximum bytes to return. Omit to return the complete XML.
     #[arg(long)]
     pub(crate) limit: Option<usize>,
+    /// Print only the XML, ready to redirect into a file. Errors and
+    /// notes go to stderr. Takes precedence over --output.
+    #[arg(long, default_value_t = false, conflicts_with_all = ["offset", "limit"])]
+    pub(crate) raw: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1491,6 +1503,11 @@ mod tests {
             suggested_command::object_xml("/sap/bc/adt/ddic/domains/zdomain"),
             suggested_command::table_metadata("ZDEMO_EVENT_LOG"),
             suggested_command::edit_read("CLAS", "ZCL_SAMPLE", Some("implementations"), "inactive"),
+            suggested_command::object_source_include(
+                "/sap/bc/adt/oo/classes/zcl_sample",
+                "implementations",
+                "inactive",
+            ),
             suggested_command::binding_show("ZSAMPLE_UI_O4"),
             suggested_command::package_items("ZSAMPLE_PKG"),
             suggested_command::dump_show_latest(),

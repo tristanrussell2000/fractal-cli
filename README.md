@@ -225,8 +225,8 @@ check's documentation, which usually names the pragma that suppresses it.
 - When piped or redirected, output is JSON.
 - `--output json` or `--output readable` forces one mode.
 
-Errors are written to stderr with a nonzero exit code. In JSON mode an error has a stable
-`code`, an optional HTTP `status`, a `message`, and where possible a `hint` and a read-only
+A failure has a nonzero exit code. The error goes to stderr, or in JSON mode to stdout as a document
+with a stable `code`, an optional HTTP `status`, a `message`, and where possible a `hint` and a read-only
 `suggested_command`.
 
 ### Editing safety
@@ -239,6 +239,14 @@ verifies the result. It works for metadata objects too (`DTEL`, `DOMA`, `TTYP`, 
 back as active. `fractal delete` refuses when other objects still reference the target
 unless `--force` is given, and when another user has unactivated work on it unless
 `--delete-staged` is given: that work goes with the object, and the journal does not keep it.
+
+To edit a whole source as a file, save it with `--raw` and write it back. Fractal always gives you LF
+line endings and keeps the object's own:
+
+```sh
+fractal edit read --type CLAS --name ZCL_SAMPLE --raw > zcl_sample.abap
+fractal edit set --type CLAS --name ZCL_SAMPLE --source-file zcl_sample.abap
+```
 
 An activated service binding is not yet a service. `fractal binding publish --name <SRVB>`
 registers it with the gateway, as OData V2 or V4 according to the binding, and confirms it by

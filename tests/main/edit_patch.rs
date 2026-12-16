@@ -92,7 +92,7 @@ async fn mount_source_read(server: &MockServer, source: &'static str) {
 #[tokio::test]
 async fn patches_under_lock_and_reports_the_source_sap_actually_stored() {
     let server = MockServer::start().await;
-    let normalized_source = "REPORT zsample.\r\nWRITE 'after'.\r\n";
+    let normalized_source = "REPORT zsample.\nWRITE 'after'.";
     mount_csrf_session(&server).await;
     mount_successful_lock(&server).await;
     Mock::given(method("GET"))
@@ -895,12 +895,8 @@ async fn a_multi_line_lf_anchor_patches_crlf_source_and_writes_crlf() {
         .await
         .unwrap();
 
-    assert_eq!(
-        result.adapted_line_endings,
-        Some(fractal::source_change::LineEnding::CrLf)
-    );
-    assert_eq!(result.proposed.source, CRLF_PROPOSED);
-    assert_eq!(result.stored.source, CRLF_PROPOSED);
+    assert_eq!(result.proposed.source, CRLF_PROPOSED.replace("\r\n", "\n"));
+    assert_eq!(result.stored, result.proposed);
     server.verify().await;
 }
 

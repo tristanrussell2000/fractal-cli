@@ -384,7 +384,7 @@ async fn restore_write_failure_wins_but_unlock_is_still_attempted() {
 
 #[tokio::test]
 async fn normalization_mismatch_stops_before_unlock_and_activation() {
-    const NORMALIZED_SOURCE: &str = "CLASS zcl_sample DEFINITION.\r\nENDCLASS.\r\n";
+    const NORMALIZED_SOURCE: &str = "CLASS zcl_sample DEFINITION PUBLIC.\nENDCLASS.\n";
     let server = MockServer::start().await;
     mount_csrf_session(&server).await;
     mount_lock(&server).await;

@@ -15,15 +15,13 @@ pub struct PatchPlan {
     pub original_bytes: usize,
     pub updated_bytes: usize,
     pub replacements: usize,
-    /// Set when the find and replace text were rewritten to the source's line
-    /// endings before matching; see [`plan_patch`].
-    pub adapted_line_endings: Option<LineEnding>,
 }
 
-/// The line-ending convention a stored source uses throughout.
+/// The line endings SAP stores a source with.
 ///
-/// SAP stores ABAP source with CRLF and the CDS family (DDLS, BDEF, DCLS,
-/// DDLX, SRVD) with LF, and a caller writing a multi-line patch types LF.
+/// Fractal works on LF text: a source is converted as it is read, and gets its
+/// stored line endings back as it is written. ABAP is always stored with CRLF;
+/// the CDS family keeps whatever its last writer sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineEnding {
     Lf,
@@ -31,38 +29,30 @@ pub enum LineEnding {
 }
 
 impl LineEnding {
+    /// The convention `stored` uses. One that mixes the two counts as CRLF.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Lf => "lf",
-            Self::CrLf => "crlf",
+    pub fn of(stored: &str) -> Self {
+        if stored.contains("\r\n") {
+            Self::CrLf
+        } else {
+            Self::Lf
         }
     }
 
-    /// The convention `source` uses on every line, or `None` when it has no
-    /// line break at all or mixes the two.
+    /// LF text as SAP stores it.
     #[must_use]
-    pub fn uniform_in(source: &str) -> Option<Self> {
-        let breaks = source.matches('\n').count();
-        if breaks == 0 {
-            return None;
-        }
-        match source.matches("\r\n").count() {
-            0 => Some(Self::Lf),
-            crlf if crlf == breaks => Some(Self::CrLf),
-            _ => None,
-        }
-    }
-
-    /// Rewrites every line break in `text` to this convention.
-    #[must_use]
-    pub fn apply(self, text: &str) -> String {
-        let lf = text.replace("\r\n", "\n");
+    pub fn restore(self, source: &str) -> String {
         match self {
-            Self::Lf => lf,
-            Self::CrLf => lf.replace('\n', "\r\n"),
+            Self::Lf => source.to_owned(),
+            Self::CrLf => source.replace('\n', "\r\n"),
         }
     }
+}
+
+/// `text` with LF line endings.
+#[must_use]
+pub fn to_lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
 }
 
 /// A fully validated complete-source replacement that has not been written to SAP.
@@ -106,7 +96,7 @@ impl ReportableError for SourceChangePlanError {
             Self::EmptyFind => Report::new("empty_patch_anchor")
                 .with_hint("Provide non-empty literal text to replace."),
             Self::AnchorNotFound => Report::new("patch_anchor_not_found")
-                .with_hint("Copy the anchor from the source-read result, including its whitespace and indentation. Line endings are matched to the source's own when it uses one convention throughout."),
+                .with_hint("Copy the anchor from the source-read result, including its whitespace and indentation."),
             Self::AnchorAmbiguous { .. } => Report::new("patch_anchor_ambiguous")
                 .with_hint("Include more surrounding source so the literal anchor matches exactly once."),
             Self::NoChanges => Report::new("patch_no_change")
@@ -167,11 +157,8 @@ pub fn source_sha256(source: &str) -> String {
 /// and `expected_sha256` must match the supplied source before a plan is
 /// returned.
 ///
-/// Line endings are the one thing not matched literally. When the source uses
-/// one convention throughout, the replacement is written in it, and a find
-/// text that does not occur as given is retried in it — so a multi-line
-/// anchor typed with LF matches ABAP source SAP stores with CRLF. The plan
-/// says when that retry was what matched.
+/// `source` is LF text; the find and replacement text may use either line
+/// ending.
 ///
 /// # Errors
 ///
@@ -189,27 +176,15 @@ pub fn plan_patch(
     verify_expected_sha256(Some(expected_sha256), source)?;
     let original_sha256 = source_sha256(source);
 
-    // An exact match always wins, so a caller who copied the stored line
-    // endings gets exactly what they asked for. Otherwise, when the source
-    // uses one convention throughout, the find and replace text are rewritten
-    // to it: SAP would normalize the replacement on save anyway, and an anchor
-    // typed with LF can never match CRLF source byte for byte.
-    let convention = LineEnding::uniform_in(source);
-    let adapted = convention.filter(|ending| !source.contains(find) && ending.apply(find) != find);
-    let (find, replace) = match (adapted, convention) {
-        (Some(ending), _) => (ending.apply(find), ending.apply(replace)),
-        (None, Some(ending)) => (find.to_owned(), ending.apply(replace)),
-        (None, None) => (find.to_owned(), replace.to_owned()),
-    };
-
-    let occurrences = source.match_indices(find.as_str()).count();
+    let find = to_lf(find);
+    let occurrences = source.matches(&find).count();
     match occurrences {
         0 => return Err(SourceChangePlanError::AnchorNotFound),
         1 => {}
         _ => return Err(SourceChangePlanError::AnchorAmbiguous { occurrences }),
     }
 
-    let updated_source = source.replacen(find.as_str(), &replace, 1);
+    let updated_source = source.replacen(&find, &to_lf(replace), 1);
     if updated_source == source {
         return Err(SourceChangePlanError::NoChanges);
     }
@@ -221,16 +196,16 @@ pub fn plan_patch(
         updated_bytes: updated_source.len(),
         updated_source,
         replacements: 1,
-        adapted_line_endings: adapted,
     })
 }
 
 /// Plans replacement of an object's complete source against a known source version.
 ///
-/// This function does not perform I/O. Blank source and byte-identical
-/// replacements are rejected. When `expected_sha256` is supplied, it must be a
-/// valid SHA-256 matching the current source; otherwise the caller's locked read
-/// is treated as the authoritative baseline.
+/// This function does not perform I/O. `current_source` is LF text; the
+/// replacement may use either line ending. Blank source is rejected, and so is
+/// a replacement that is the [`same_source`]. When `expected_sha256` is
+/// supplied, it must be a valid SHA-256 matching the current source; otherwise
+/// the caller's locked read is treated as the authoritative baseline.
 ///
 /// # Errors
 ///
@@ -263,42 +238,28 @@ pub fn plan_source_replacement_allowing_blank(
     verify_expected_sha256(expected_sha256, current_source)?;
     let original_sha256 = source_sha256(current_source);
 
-    if replacement_source == current_source {
+    let replacement_source = to_lf(replacement_source);
+    if same_source(&replacement_source, current_source) {
         return Err(SourceChangePlanError::SourceReplacementNoChanges);
     }
 
     Ok(SourceReplacementPlan {
-        replacement_source: replacement_source.to_owned(),
         original_sha256,
-        replacement_sha256: source_sha256(replacement_source),
+        replacement_sha256: source_sha256(&replacement_source),
         original_bytes: current_source.len(),
         replacement_bytes: replacement_source.len(),
+        replacement_source,
     })
 }
 
-/// Whether two sources are the same as SAP stores source, rather than as bytes.
+/// Whether two LF sources differ in nothing but trailing whitespace.
 ///
-/// What SAP stores is not byte-for-byte what was sent: it uses CRLF line
-/// endings, and has been seen both to add a trailing line break and to drop
-/// one. Any "is what is stored what I meant to store" check compares this way.
+/// SAP has been seen both to add a trailing line break on save and to drop
+/// one, so any "is what is stored what I meant to store" check compares this
+/// way.
 #[must_use]
 pub fn same_source(left: &str, right: &str) -> bool {
-    normalized_source(left) == normalized_source(right)
-}
-
-/// Whether two sources differ in nothing but trailing whitespace.
-///
-/// Narrower than [`same_source`]: a line-ending change still counts. For
-/// checks that must preserve source exactly, where the one tolerated
-/// difference is SAP dropping a trailing line break on save, as it does when a
-/// class include's generated template is written back.
-#[must_use]
-pub fn same_except_trailing_whitespace(left: &str, right: &str) -> bool {
     left.trim_end() == right.trim_end()
-}
-
-fn normalized_source(source: &str) -> String {
-    source.replace("\r\n", "\n").trim_end().to_owned()
 }
 
 fn is_sha256(value: &str) -> bool {
@@ -352,99 +313,52 @@ mod tests {
         source_sha256(SOURCE)
     }
 
-    /// How SAP serves ABAP source: CRLF on every line.
-    const CRLF_SOURCE: &str = "METHOD get.\r\n  ENDMETHOD.\r\nMETHOD set.\r\n  ENDMETHOD.\r\n";
-
     fn plan(source: &str, find: &str, replace: &str) -> Result<PatchPlan, SourceChangePlanError> {
         plan_patch(source, find, replace, &source_sha256(source))
     }
 
     #[test]
-    fn a_multi_line_lf_anchor_matches_crlf_source() {
+    fn a_crlf_anchor_and_replacement_are_planned_as_lf() {
         let plan = plan(
-            CRLF_SOURCE,
-            "METHOD set.\n  ENDMETHOD.",
-            "METHOD set.\n    x = 1.\n  ENDMETHOD.",
+            "METHOD set.\n  ENDMETHOD.\n",
+            "METHOD set.\r\n",
+            "METHOD set.\r\n    x = 1.\r\n",
         )
         .unwrap();
-
-        assert_eq!(plan.adapted_line_endings, Some(LineEnding::CrLf));
-        // The replacement is written in the source's convention too, so the
-        // stored source stays uniform rather than mixed.
         assert_eq!(
             plan.updated_source,
-            "METHOD get.\r\n  ENDMETHOD.\r\nMETHOD set.\r\n    x = 1.\r\n  ENDMETHOD.\r\n"
+            "METHOD set.\n    x = 1.\n  ENDMETHOD.\n"
         );
     }
 
     #[test]
-    fn an_anchor_that_matches_as_given_is_not_adapted() {
-        let plan = plan(CRLF_SOURCE, "METHOD set.\r\n", "METHOD put.\r\n").unwrap();
-        assert_eq!(plan.adapted_line_endings, None);
-        assert!(plan.updated_source.contains("METHOD put.\r\n"));
-    }
-
-    #[test]
-    fn a_single_line_anchor_still_gets_its_replacement_in_the_source_convention() {
-        // The anchor needed no rewriting, so nothing is reported as adapted,
-        // but the multi-line replacement is still written as CRLF.
-        let plan = plan(CRLF_SOURCE, "METHOD set.", "METHOD set.\n  \" new").unwrap();
-        assert_eq!(plan.adapted_line_endings, None);
-        assert!(plan.updated_source.contains("METHOD set.\r\n  \" new\r\n"));
-    }
-
-    #[test]
-    fn a_crlf_anchor_matches_lf_source() {
-        // CDS sources keep LF; an anchor copied from somewhere that wrote CRLF
-        // is rewritten the other way.
-        let source = "define view entity ZI_X\n  as select from t000\n{\n  key mandt\n}\n";
-        let plan = plan(
-            source,
-            "{\r\n  key mandt\r\n}",
-            "{\r\n  key mandt as Client\r\n}",
-        )
-        .unwrap();
-        assert_eq!(plan.adapted_line_endings, Some(LineEnding::Lf));
-        assert!(plan.updated_source.contains("{\n  key mandt as Client\n}"));
-        assert!(!plan.updated_source.contains('\r'));
-    }
-
-    #[test]
-    fn mixed_line_endings_are_matched_literally() {
-        // No single convention to rewrite to, so nothing is guessed.
-        let source = "line one\r\nline two\nline three\n";
-        assert_eq!(LineEnding::uniform_in(source), None);
+    fn a_patch_that_differs_only_in_line_endings_changes_nothing() {
         assert_eq!(
-            plan(source, "line one\nline two", "x"),
-            Err(SourceChangePlanError::AnchorNotFound)
-        );
-        assert!(plan(source, "line one\r\nline two", "x").is_ok());
-    }
-
-    #[test]
-    fn ambiguity_is_judged_after_rewriting() {
-        let source = "a\r\nb\r\na\r\nb\r\n";
-        assert_eq!(
-            plan(source, "a\nb", "c"),
-            Err(SourceChangePlanError::AnchorAmbiguous { occurrences: 2 })
-        );
-    }
-
-    #[test]
-    fn a_replacement_that_differs_only_in_line_endings_changes_nothing() {
-        assert_eq!(
-            plan(CRLF_SOURCE, "METHOD set.\n", "METHOD set.\r\n"),
+            plan("METHOD set.\n", "METHOD set.\n", "METHOD set.\r\n"),
             Err(SourceChangePlanError::NoChanges)
         );
     }
 
     #[test]
-    fn names_the_convention_a_source_uses() {
-        assert_eq!(LineEnding::uniform_in("a\r\nb\r\n"), Some(LineEnding::CrLf));
-        assert_eq!(LineEnding::uniform_in("a\nb"), Some(LineEnding::Lf));
-        assert_eq!(LineEnding::uniform_in("one line"), None);
-        assert_eq!(LineEnding::CrLf.apply("a\nb\r\nc"), "a\r\nb\r\nc");
-        assert_eq!(LineEnding::Lf.apply("a\r\nb\nc"), "a\nb\nc");
+    fn a_replacement_that_differs_only_in_line_endings_or_trailing_space_changes_nothing() {
+        for same in [
+            "REPORT zsample.\r\nWRITE 'before'.\r\n",
+            "REPORT zsample.\nWRITE 'before'.",
+            "REPORT zsample.\nWRITE 'before'.\n\n",
+        ] {
+            assert_eq!(
+                plan_source_replacement(SOURCE, same, None),
+                Err(SourceChangePlanError::SourceReplacementNoChanges),
+                "{same:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stored_line_endings_survive_a_round_trip() {
+        for stored in ["a\r\nb\r\n", "a\nb", "one line", ""] {
+            assert_eq!(LineEnding::of(stored).restore(&to_lf(stored)), stored);
+        }
     }
 
     #[test]
@@ -565,27 +479,9 @@ mod tests {
     }
 
     #[test]
-    fn compares_source_the_way_sap_stores_it() {
-        let sent = "CLASS zcl_x DEFINITION.\nENDCLASS.";
-        let stored = "CLASS zcl_x DEFINITION.\r\nENDCLASS.\r\n";
-        assert!(same_source(sent, stored));
-        // A trailing line break dropped on save, seen on a class include.
-        assert!(same_source(stored, "CLASS zcl_x DEFINITION.\r\nENDCLASS."));
-        assert!(!same_source(sent, "CLASS zcl_y DEFINITION."));
-    }
-
-    #[test]
-    fn only_trailing_whitespace_is_tolerated_where_exactness_matters() {
-        let active = "*\"* template\r\n*\"* more\r\n";
-        assert!(same_except_trailing_whitespace(
-            active,
-            "*\"* template\r\n*\"* more"
-        ));
-        // A line-ending change is still a difference.
-        assert!(!same_except_trailing_whitespace(
-            active,
-            "*\"* template\n*\"* more\n"
-        ));
+    fn only_trailing_whitespace_is_tolerated() {
+        assert!(same_source("a.\nb.\n", "a.\nb."));
+        assert!(!same_source("a.\nb.", "a.\n b."));
     }
 
     #[test]

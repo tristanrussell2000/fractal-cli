@@ -22,6 +22,7 @@ use super::{
     find_attribute_value, find_child_text, find_children, find_non_empty_attribute,
 };
 use crate::reportable_error::{Report, ReportableError};
+use crate::source_change::to_lf;
 
 const VERSIONS_RELATION: &str = "/relations/versions";
 const REQUEST_RELATION: &str = "/relations/transport/request";
@@ -129,7 +130,7 @@ pub fn find_version<'a>(
         })
 }
 
-/// One version's content.
+/// One version's content, as LF text.
 ///
 /// # Errors
 ///
@@ -155,17 +156,17 @@ pub async fn read_version(sap: &SapClient, version: &Version) -> Result<String, 
         }
         result => result?,
     };
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(to_lf(&String::from_utf8_lossy(&bytes)))
 }
 
-/// A unified diff of two texts, line endings ignored. Empty when they match.
+/// A unified diff of two LF texts. Empty when they match.
 ///
 /// SAP stores source without a final newline; both sides get one so the diff
 /// does not end in "No newline at end of file".
 #[must_use]
 pub fn unified_diff(old_label: &str, new_label: &str, old: &str, new: &str) -> String {
     let normalized = |text: &str| {
-        let mut text = text.replace("\r\n", "\n");
+        let mut text = text.to_owned();
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
@@ -372,8 +373,8 @@ mod tests {
     }
 
     #[test]
-    fn a_diff_ignores_line_endings() {
-        let old = "METHOD step.\r\n  result = 2.\r\nENDMETHOD.\r\n";
+    fn a_diff_shows_only_what_changed() {
+        let old = "METHOD step.\n  result = 2.\nENDMETHOD.\n";
         let new = "METHOD step.\n  result = 3.\nENDMETHOD.\n";
         let diff = unified_diff("00000", "99999", old, new);
         assert!(diff.starts_with("--- 00000\n+++ 99999\n"), "{diff}");
@@ -382,7 +383,7 @@ mod tests {
             !diff.contains("-METHOD step."),
             "unchanged lines are not reported: {diff}"
         );
-        assert_eq!(unified_diff("a", "b", "x\r\n", "x\n"), "");
+        assert_eq!(unified_diff("a", "b", "x\n", "x"), "");
         let unterminated = unified_diff("a", "b", "x\ny", "x\nz");
         assert!(!unterminated.contains("No newline"), "{unterminated}");
     }
