@@ -46,10 +46,6 @@ pub struct EditSourcePatchOutput {
     proposed_sha256: String,
     stored_sha256: Option<String>,
     sap_changed_submitted_source: Option<bool>,
-    find: String,
-    replace: String,
-    proposed_source: String,
-    stored_source: Option<String>,
     /// Present when the change landed but its lock could not be released.
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
@@ -74,11 +70,11 @@ pub async fn edit_source_patch(
 
     if args.dry_run {
         let preview = preview_adt_source_patch(&client, &profile.edit_policy(), &request).await?;
-        return Ok(map_patch_preview(profile_name, &request, preview));
+        return Ok(map_patch_preview(profile_name, preview));
     }
 
     let result = patch_adt_source_atomically(&mut client, &profile.edit_policy(), &request).await?;
-    Ok(map_applied_patch(profile_name, &request, result))
+    Ok(map_applied_patch(profile_name, result))
 }
 
 pub fn print_edit_source_patch(result: &EditSourcePatchOutput, output: OutputFormat) {
@@ -91,11 +87,7 @@ pub fn print_edit_source_patch(result: &EditSourcePatchOutput, output: OutputFor
     out!("{}", render_edit_source_patch_readable(result));
 }
 
-fn map_patch_preview(
-    profile: String,
-    request: &AdtSourcePatchRequest,
-    preview: AdtSourcePatchPreview,
-) -> EditSourcePatchOutput {
+fn map_patch_preview(profile: String, preview: AdtSourcePatchPreview) -> EditSourcePatchOutput {
     EditSourcePatchOutput {
         ok: true,
         profile,
@@ -113,20 +105,12 @@ fn map_patch_preview(
         proposed_sha256: preview.proposed.sha256,
         stored_sha256: None,
         sap_changed_submitted_source: None,
-        find: request.find.clone(),
-        replace: request.replace.clone(),
-        proposed_source: preview.proposed.source,
-        stored_source: None,
         // A dry run never locks, so there is no lock to leave behind.
         warning: None,
     }
 }
 
-fn map_applied_patch(
-    profile: String,
-    request: &AdtSourcePatchRequest,
-    result: AdtSourcePatchWriteResult,
-) -> EditSourcePatchOutput {
+fn map_applied_patch(profile: String, result: AdtSourcePatchWriteResult) -> EditSourcePatchOutput {
     let sap_changed_submitted_source = !same_source(&result.proposed.source, &result.stored.source);
     EditSourcePatchOutput {
         ok: true,
@@ -145,10 +129,6 @@ fn map_applied_patch(
         proposed_sha256: result.proposed.sha256,
         stored_sha256: Some(result.stored.sha256),
         sap_changed_submitted_source: Some(sap_changed_submitted_source),
-        find: request.find.clone(),
-        replace: request.replace.clone(),
-        proposed_source: result.proposed.source,
-        stored_source: Some(result.stored.source),
         warning: still_locked_warning(result.still_locked),
     }
 }
@@ -192,16 +172,6 @@ fn render_edit_source_patch_readable(result: &EditSourcePatchOutput) -> String {
             if changed { "yes" } else { "no" }
         );
     }
-    let _ = writeln!(
-        output,
-        "find: {}",
-        serde_json::to_string(&result.find).expect("a string is always JSON-serializable")
-    );
-    let _ = writeln!(
-        output,
-        "replace: {}",
-        serde_json::to_string(&result.replace).expect("a string is always JSON-serializable")
-    );
     if result.dry_run {
         output.push_str(
             "note: a real patch re-reads and validates the source again while holding an ADT lock.\n",
@@ -230,19 +200,6 @@ mod tests {
             panic!("expected edit patch command");
         };
         args
-    }
-
-    fn request() -> AdtSourcePatchRequest {
-        AdtSourcePatchRequest {
-            object_type: EditableAdtObjectType::Program,
-            name: "ZSAMPLE".to_owned(),
-            find: "WRITE 'before'.".to_owned(),
-            replace: "WRITE 'after'.".to_owned(),
-            expected_sha256: None,
-            transport: None,
-            staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
-            include: None,
-        }
     }
 
     #[test]
@@ -318,12 +275,10 @@ mod tests {
 
     #[test]
     fn maps_a_dry_run_without_claiming_that_source_was_stored() {
-        let request = request();
         let original = "REPORT zsample.\nWRITE 'before'.\n";
         let proposed = "REPORT zsample.\nWRITE 'after'.\n";
         let output = map_patch_preview(
             "development".to_owned(),
-            &request,
             AdtSourcePatchPreview {
                 identity: EditableAdtSourceIdentity {
                     object_type: EditableAdtObjectType::Program,
@@ -357,19 +312,16 @@ mod tests {
             json["sap_changed_submitted_source"],
             serde_json::Value::Null
         );
-        assert_eq!(json["proposed_source"], proposed);
         assert!(render_edit_source_patch_readable(&output).contains("no source written"));
     }
 
     #[test]
     fn applied_output_detects_only_that_sap_changed_the_submitted_source() {
-        let request = request();
         let original = "REPORT zsample.\nWRITE 'before'.\n";
         let proposed = "REPORT zsample.\nWRITE 'after'.\n";
         let stored = "REPORT ZSAMPLE.\nWRITE 'after'.\n";
         let output = map_applied_patch(
             "development".to_owned(),
-            &request,
             AdtSourcePatchWriteResult {
                 identity: EditableAdtSourceIdentity {
                     object_type: EditableAdtObjectType::Program,
@@ -405,7 +357,9 @@ mod tests {
         assert_eq!(json["activated"], false);
         assert_eq!(json["transport"], "AB1K900575");
         assert_eq!(json["sap_changed_submitted_source"], true);
-        assert_eq!(json["stored_source"], stored);
+        for echo in ["find", "replace", "proposed_source", "stored_source"] {
+            assert!(json.get(echo).is_none(), "{echo}");
+        }
         let readable = render_edit_source_patch_readable(&output);
         assert!(readable.contains("stored as inactive source; not activated"));
         assert!(readable.contains("SAP changed submitted source: yes"));

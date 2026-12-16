@@ -578,7 +578,8 @@ pub async fn preview_metadata_object_deletion(
 pub struct MetadataObjectWriteResult {
     pub identity: AdtObjectIdentity,
     pub transport: Option<String>,
-    /// What SAP holds after the write, read back rather than assumed.
+    /// What SAP holds after the write, read back rather than assumed, without
+    /// its `atom:link` elements: the form `expected_sha256` is checked against.
     pub stored_xml: String,
     /// The write landed, but its lock could not be released.
     ///
@@ -679,7 +680,8 @@ pub async fn write_metadata_object(
             // and the journal records. The raw document's link etags change
             // whenever pending work is staged or discarded, which would make
             // the guard refuse writes over edits nobody made.
-            verify_expected_sha256(expected_sha256, &strip_navigation_links(&before))?;
+            let before = strip_navigation_links(&before);
+            verify_expected_sha256(expected_sha256, &before)?;
             write_locked_xml(sap, &identity, object_type, lock, xml).await?;
             Ok::<_, MetadataObjectWriteError>(before)
         },
@@ -691,6 +693,7 @@ pub async fn write_metadata_object(
     // The write landed in the inactive layer, so that is the layer to confirm.
     let stored_xml = read_metadata_object(sap, &identity, AdtVersion::Inactive)
         .await
+        .map(|xml| strip_navigation_links(&xml))
         .map_err(|error| error.abandoned_if(still_locked))?;
     Ok(MetadataObjectWriteResult {
         changed: stored_xml != before,

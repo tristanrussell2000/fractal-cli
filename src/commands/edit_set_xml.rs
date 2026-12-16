@@ -32,8 +32,6 @@ pub struct EditXmlSetOutput {
     /// SHA-256 of what SAP holds now: the value to pass as
     /// `--expected-sha256` on the next write to this object.
     stored_sha256: String,
-    /// What SAP holds now, read back rather than assumed.
-    stored_xml: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
 }
@@ -100,7 +98,6 @@ pub async fn edit_xml_set(
         changed: result.changed,
         stored_bytes: result.stored_xml.len(),
         stored_sha256: source_sha256(&result.stored_xml),
-        stored_xml: result.stored_xml,
         warning,
     })
 }
@@ -122,6 +119,7 @@ pub fn print_edit_xml_set(result: &EditXmlSetOutput, output: OutputFormat) {
     }
     let _ = writeln!(readable, "status: {}", result.status);
     let _ = writeln!(readable, "stored bytes: {}", result.stored_bytes);
+    let _ = writeln!(readable, "stored sha256: {}", result.stored_sha256);
     if let Some(warning) = &result.warning {
         let _ = writeln!(readable, "warning: {warning}");
     }

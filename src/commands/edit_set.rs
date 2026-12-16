@@ -53,8 +53,6 @@ pub struct EditSourceSetOutput {
     /// a real one that it did.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     creates_include: bool,
-    replacement_source: String,
-    stored_source: Option<String>,
     /// Present when the change landed but its lock could not be released.
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
@@ -177,8 +175,6 @@ fn map_set_preview(
         stored_sha256: None,
         sap_normalized_source: None,
         creates_include: preview.creates_include,
-        replacement_source: preview.replacement.source,
-        stored_source: None,
         // A dry run never locks, so there is no lock to leave behind.
         warning: None,
     }
@@ -208,8 +204,6 @@ fn map_applied_set(
         sap_normalized_source: Some(result.sap_normalized_source),
         creates_include: result.created_include,
         warning: still_locked_warning(result.still_locked),
-        replacement_source: result.replacement.source,
-        stored_source: Some(result.stored.source),
     }
 }
 
@@ -406,7 +400,6 @@ mod tests {
         assert_eq!(preview_json["status"], "dry_run");
         assert_eq!(preview_json["wrote_source"], false);
         assert_eq!(preview_json["activated"], false);
-        assert_eq!(preview_json["stored_source"], serde_json::Value::Null);
 
         let stored = "REPORT ZSAMPLE.\nWRITE 'after'.\n";
         let applied = map_applied_set(
@@ -446,6 +439,9 @@ mod tests {
         assert_eq!(applied_json["wrote_source"], true);
         assert_eq!(applied_json["activated"], false);
         assert_eq!(applied_json["sap_normalized_source"], true);
+        for echo in ["replacement_source", "stored_source"] {
+            assert!(applied_json.get(echo).is_none(), "{echo}");
+        }
         assert!(
             render_edit_source_set_readable(&applied)
                 .contains("complete source stored as inactive; not activated")

@@ -22,6 +22,10 @@
 - `edit set` answers `source_replacement_no_change` when only line endings or trailing blank space
   differ, instead of staging an unchanged source. SAP adding or dropping a trailing line break no
   longer counts as SAP changing what was sent.
+- **Writes no longer send the source back.** The JSON of `edit set`, `edit patch` and `edit set-xml`
+  leaves out `replacement_source`, `proposed_source`, `stored_source`, `stored_xml`, `find` and
+  `replace`, and readable `edit patch` its `find` and `replace` lines. Sizes, hashes and status stay;
+  read the object to see what is stored.
 - **A command that failed on something underneath it passes on what that failure knows.** More
   failures carry a `suggested_command`: `system test` when SAP could not be reached or refused the
   login, `transport show` when another request holds a message class, and for `table insert`, `set`,
@@ -31,6 +35,9 @@
 
 ### Fixed
 
+- `edit set-xml` reports a `stored_sha256` the next `--expected-sha256` accepts. It was taken over
+  the document with its navigation links, which the check leaves out, so it was always refused. The
+  readable output prints it too.
 - When `edit set-xml` could not read its result back, it suggested
   `fractal object xml <the object uri>`, placeholder included. It now names the object, and reads the
   inactive version, which is the one the command wrote.

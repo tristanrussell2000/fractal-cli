@@ -19,6 +19,7 @@ use fractal::{
     reportable_error::ReportableError,
     sap::{
         client::SapClient,
+        metadata_document::strip_navigation_links,
         metadata_object::{
             MetadataAdtObjectType, MetadataObjectWriteRequest, write_metadata_object,
         },
@@ -611,7 +612,8 @@ async fn a_document_with_its_links_stripped_is_sent_verbatim() {
     .unwrap();
 
     assert!(result.changed);
-    assert!(result.stored_xml.contains("atom:link"));
+    // Without them its hash is the one the next write accepts.
+    assert_eq!(result.stored_xml, strip_navigation_links(&stored));
     let sent = &server.received_requests().await.unwrap();
     let put = sent
         .iter()
