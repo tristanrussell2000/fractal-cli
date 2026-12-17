@@ -54,8 +54,7 @@ pub(super) const ASKED: &[&str] = &[
     // but reversible by the opposite command.
     "fractal binding publish",
     "fractal binding unpublish",
-    // Change rows of a table. A dry run is the default, but a prefix rule
-    // cannot see `--execute`, so every run is asked about, as `delete` and
+    // Change rows of a table. The rules do not look for `--execute`, so every run is asked about, as `delete` and
     // `undo` dry runs are.
     "fractal table set",
     "fractal table insert",
@@ -69,10 +68,11 @@ pub(super) const ASKED: &[&str] = &[
     "fractal self update",
 ];
 
-/// The flag that turns off the recovery net, which no declarative rule can see.
+/// The flag that turns off the recovery net, which the declarative rules do not
+/// tell apart.
 ///
-/// Claude Code matches a command **prefix**, so a rule cannot distinguish
-/// `fractal edit activate` from `fractal edit activate --no-journal`. The hook
+/// Approving `fractal edit activate` in Claude Code also approves
+/// `fractal edit activate --no-journal`. The hook
 /// path can, because it is handed the whole command string, so the flag is
 /// called out there and the declarative install says plainly that it is not
 /// covered. Claiming otherwise would be the "looks live and does nothing"
@@ -163,7 +163,8 @@ pub fn guard_install(args: &GuardInstallArgs) -> Result<GuardInstallResult, Repo
 
     let added_deny = merge_rules(&mut settings, "deny", deny);
     let added_ask = merge_rules(&mut settings, "ask", ask);
-    let already_present = deny.len() + ask.len() - added_deny.len() - added_ask.len();
+    let already_present =
+        (deny.len() + ask.len()) * RULES_PER_COMMAND - added_deny.len() - added_ask.len();
     let changed = !added_deny.is_empty() || !added_ask.is_empty();
 
     if changed && !args.dry_run {
@@ -180,7 +181,7 @@ pub fn guard_install(args: &GuardInstallArgs) -> Result<GuardInstallResult, Repo
         added_ask,
         already_present,
         notes: vec![format!(
-            "Rules match a command prefix, so `{NO_JOURNAL_FLAG}` cannot be covered here: an approved `fractal edit activate` also approves it with the flag. The Codex hook sees the whole command and says so in its reason."
+            "`{NO_JOURNAL_FLAG}` is not covered here: an approved `fractal edit activate` also approves it with the flag. The Codex hook sees the whole command and says so in its reason."
         )],
     })
 }
@@ -383,8 +384,7 @@ fn merge_rules(settings: &mut Map<String, Value>, bucket: &str, commands: &[&str
     };
 
     let mut added = Vec::new();
-    for command in commands {
-        let rule = rule_for(command);
+    for rule in commands.iter().flat_map(|command| rules_for(command)) {
         if entries
             .iter()
             .any(|existing| existing.as_str() == Some(&rule))
@@ -397,11 +397,21 @@ fn merge_rules(settings: &mut Map<String, Value>, bucket: &str, commands: &[&str
     added
 }
 
-/// Claude Code matches a Bash rule by command prefix, so the trailing `:*`
-/// covers every invocation of the command whatever its arguments.
-fn rule_for(command: &str) -> String {
-    format!("Bash({command}:*)")
+/// The rules that catch `command` however its arguments and flags are ordered.
+///
+/// The first matches by prefix, so a global flag before the subcommand
+/// (`fractal --profile DEV delete`) gets past it; the second is for those. It
+/// also matches a read that has the subcommand as a separate word after such a
+/// flag, which is rare and worth it.
+fn rules_for(command: &str) -> [String; RULES_PER_COMMAND] {
+    let subcommand = command.trim_start_matches("fractal ");
+    [
+        format!("Bash({command}:*)"),
+        format!("Bash(fractal --* {subcommand} *)"),
+    ]
 }
+
+const RULES_PER_COMMAND: usize = 2;
 
 #[cfg(test)]
 mod tests {
@@ -417,8 +427,11 @@ mod tests {
     }
 
     #[test]
-    fn builds_prefix_rules_that_cover_every_argument_list() {
-        assert_eq!(rule_for("fractal delete"), "Bash(fractal delete:*)");
+    fn covers_a_command_with_and_without_a_flag_before_it() {
+        assert_eq!(
+            rules_for("fractal edit set"),
+            ["Bash(fractal edit set:*)", "Bash(fractal --* edit set *)"]
+        );
     }
 
     #[test]
@@ -426,17 +439,16 @@ mod tests {
         let mut settings = Map::new();
         let added = merge_rules(&mut settings, "deny", &["fractal delete"]);
 
-        assert_eq!(added, vec!["Bash(fractal delete:*)".to_owned()]);
+        assert_eq!(added, rules_for("fractal delete"));
         assert_eq!(
-            settings["permissions"]["deny"][0],
-            json!("Bash(fractal delete:*)")
+            settings["permissions"]["deny"],
+            json!(rules_for("fractal delete"))
         );
     }
 
     #[test]
     fn the_declarative_install_admits_what_it_cannot_cover() {
-        // A rule matches a command prefix, so approving `fractal edit activate`
-        // also approves it with `--no-journal`. Saying so is the point: a guard
+        // Approving `fractal edit activate` also approves it with `--no-journal`. Saying so is the point: a guard
         // that implies coverage it does not have is worse than a gap.
         let directory = tempfile::tempdir().unwrap();
         let result = guard_install(&GuardInstallArgs {
@@ -476,11 +488,20 @@ mod tests {
 
     #[test]
     fn installing_twice_changes_nothing_the_second_time() {
-        let mut settings = settings_with("deny", &["Bash(fractal delete:*)"]);
+        let mut settings = Map::new();
+        merge_rules(&mut settings, "deny", &["fractal delete"]);
         let added = merge_rules(&mut settings, "deny", &["fractal delete"]);
 
         assert!(added.is_empty());
-        assert_eq!(settings["permissions"]["deny"].as_array().unwrap().len(), 1);
+        assert_eq!(settings["permissions"]["deny"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_install_from_before_the_flag_rules_gains_them() {
+        let mut settings = settings_with("deny", &["Bash(fractal delete:*)"]);
+        let added = merge_rules(&mut settings, "deny", &["fractal delete"]);
+
+        assert_eq!(added, ["Bash(fractal --* delete *)"]);
     }
 
     #[test]

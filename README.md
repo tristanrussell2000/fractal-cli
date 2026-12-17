@@ -349,14 +349,17 @@ It denies the irreversible commands, asks for the ones that write, leaves read-o
 alone, and merges into an existing settings file without removing anything already there.
 `fractal undo` and `fractal journal clear` are on the ask list — the first publishes a version,
 the second destroys the only record of what was replaced — and so are `fractal binding publish`
-and `unpublish`, the table row writes (`table set`, `insert`, `remove`, dry runs included, since a
-rule cannot see `--execute`), and `fractal internal class-run`, which runs ABAP.
+and `unpublish`, the table row writes (`table set`, `insert`, `remove`, dry runs included, since the
+rules do not look for `--execute`), and `fractal internal class-run`, which runs ABAP.
 
-One gap is worth stating rather than papering over: Claude Code's rules match a command
-**prefix**, so they cannot see a flag. Approving `fractal edit activate` also approves
-`fractal edit activate --no-journal`, which turns the record off. The Codex hook is handed the
-whole command and says so in its reason; the declarative install prints a note admitting it
-cannot.
+Each command gets two rules in Claude Code, so that `fractal --profile DEV delete` is caught like
+`fractal delete`. The second also stops a read that has such a word on its own after a leading
+flag, as in `fractal --profile DEV object search delete`; put the flag last and it runs.
+
+One gap is worth stating rather than papering over: approving `fractal edit activate` in Claude
+Code also approves `fractal edit activate --no-journal`, which turns the record off. The Codex
+hook is handed the whole command and says so in its reason; the install for Claude Code prints a
+note admitting it cannot.
 
 The two harnesses work differently. Claude Code takes a list of rules. Codex instead runs a
 `PreToolUse` hook program, so the installed hook calls `fractal guard hook` — which means

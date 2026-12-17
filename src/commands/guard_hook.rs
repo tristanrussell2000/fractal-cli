@@ -162,15 +162,21 @@ fn shell_segments(command: &str) -> impl Iterator<Item = &str> {
         .filter(|segment| !segment.is_empty())
 }
 
+/// Words that can come before a command in a loop or a condition.
+const SHELL_KEYWORDS: &[&str] = &["do", "then", "else", "if", "elif", "while", "until", "time"];
+
 /// The argument words of a Fractal invocation, if this segment is one.
 ///
-/// Leading `VAR=value` assignments are skipped, and the program is matched on
+/// Leading shell keywords and `VAR=value` assignments are skipped, and the program is matched on
 /// its file name so that `./target/debug/fractal` and an absolute path both
 /// count.
 fn fractal_invocation(segment: &str) -> Option<Vec<String>> {
     let mut words = segment
+        .trim_start_matches(['(', '{', '!', ' '])
         .split_whitespace()
-        .skip_while(|word| word.contains('=') && !word.starts_with('-'));
+        .skip_while(|word| {
+            SHELL_KEYWORDS.contains(word) || (word.contains('=') && !word.starts_with('-'))
+        });
     let program = words.next()?;
     let program = program
         .trim_matches(['"', '\''])
@@ -291,7 +297,7 @@ mod tests {
                 "fractal table set ZSAMPLE --key ID=1 --set NOTE=x --execute",
                 "rows of a SAP table",
             ),
-            // The dry run too: a prefix rule cannot see --execute.
+            // The dry run too: the declarative rules do not look for --execute.
             (
                 "fractal table insert ZSAMPLE --set ID=1 --dry-run",
                 "rows of a SAP table",
@@ -404,7 +410,7 @@ mod tests {
     #[test]
     fn a_dry_run_is_still_guarded() {
         // It changes nothing, and the hook could see that. It does not, on
-        // purpose: a declarative rule matches a prefix and cannot tell a dry run
+        // purpose: the declarative rules do not tell a dry run
         // apart, so exempting it here would make the same command answer
         // differently depending on the harness.
         assert!(matches!(
@@ -429,6 +435,9 @@ mod tests {
             "FRACTAL_PROFILE=qas fractal delete --type CLAS --name ZCL_SAMPLE",
             "fractal --profile qas delete --type CLAS --name ZCL_SAMPLE",
             "echo hi; fractal delete --type CLAS --name ZCL_SAMPLE",
+            "for n in A B; do fractal delete --type CLAS --name $n; done",
+            "if fractal delete --type CLAS --name ZCL_SAMPLE; then echo gone; fi",
+            "(fractal delete --type CLAS --name ZCL_SAMPLE)",
         ] {
             assert!(
                 matches!(decide(command, false), HookDecision::Deny(_)),

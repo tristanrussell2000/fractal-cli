@@ -39,6 +39,12 @@
 
 ### Fixed
 
+- **`guard` covers a command with a flag in front of it.** In Claude Code,
+  `fractal --profile DEV delete …` got past the rule that denies `fractal delete`, and writes past
+  the rules that ask. `guard install` now adds a second rule per command; run it again to add them
+  to an existing settings file. They also stop a read that has such a word on its own after a leading
+  flag, as in `fractal --profile DEV object search delete`: put the flag last. The Codex hook now
+  sees a command inside a loop or a condition.
 - `edit set-xml` reports a `stored_sha256` the next `--expected-sha256` accepts. It was taken over
   the document with its navigation links, which the check leaves out, so it was always refused. The
   readable output prints it too.
