@@ -8,6 +8,8 @@
   for `> file`. Errors and notes go to stderr, so a failed read leaves the file empty. It takes
   precedence over `--output`. The SHA-256 of a saved `edit read --raw` is the one
   `--expected-sha256` takes.
+- **`query --raw` and `table data --raw` print only the rows**, tab-separated under one header line.
+  A tab, line break or backslash in a cell is escaped, and stderr says when more rows follow.
 - **Reading a behaviour pool's main source says where its code is.** The main source is a stub, so
   `edit read` and `object source` name the command that reads the `implementations` include: in
   `note` in JSON, on a `note:` line otherwise.
@@ -18,6 +20,12 @@
 
 ### Changed
 
+- **`query` and `table data` return each row as an object with its numbers as numbers.** In JSON,
+  `{"MANDT": "100", "N": 269}` replaces `["100", "269 "]`. Integers and floats are JSON numbers.
+  Decimals stay text, because JSON readers round long ones, but without SAP's padding and with the
+  sign first: `"-12.50"`, not `"12.50-"`. SAP sends a null number as 0, so the two look the same.
+- **Readable tables print every cell whole**, in every command, instead of cutting it at 40
+  characters. A longer one pushes the rest of its own row to the right.
 - **Source is LF text everywhere.** Fractal converts it as it reads and writes it back with the line
   endings SAP stores, so `edit set` and `edit patch` take either kind and no longer change an
   object's. Sizes, offsets and SHA-256s are of the LF text: a hash noted from an earlier version no

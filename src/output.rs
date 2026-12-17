@@ -50,7 +50,7 @@ macro_rules! outln {
 pub enum OutputFormat {
     Json,
     Readable,
-    /// Only the source or document itself on stdout: what `--raw` selects.
+    /// Only the source, document or rows on stdout: what `--raw` selects.
     #[value(skip)]
     Raw,
 }

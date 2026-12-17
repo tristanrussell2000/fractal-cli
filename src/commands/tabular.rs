@@ -2,7 +2,9 @@ use serde::Serialize;
 
 use fractal::sap::table::TableColumn;
 
-const MAX_READABLE_CELL_WIDTH: usize = 40;
+/// A longer cell is printed whole and pushes its own row out of line, instead
+/// of widening the column for every row.
+const MAX_PADDED_CELL_WIDTH: usize = 40;
 
 #[derive(Debug, Serialize)]
 pub(super) struct ColumnOutput {
@@ -64,10 +66,10 @@ pub(super) fn render_grid(columns: &[ColumnOutput], rows: &[Vec<String>]) -> Str
             rows.iter()
                 .filter_map(|row| row.get(index))
                 .map(|cell| cell.chars().count())
+                .filter(|width| *width <= MAX_PADDED_CELL_WIDTH)
                 .chain(std::iter::once(column.name.chars().count()))
                 .max()
-                .unwrap_or(1)
-                .clamp(1, MAX_READABLE_CELL_WIDTH)
+                .unwrap_or_default()
         })
         .collect();
     let headers: Vec<String> = columns.iter().map(|column| column.name.clone()).collect();
@@ -86,27 +88,13 @@ fn normalize_cell(cell: &str) -> String {
 }
 
 fn write_row(output: &mut String, cells: &[String], widths: &[usize]) {
-    for (index, width) in widths.iter().copied().enumerate() {
-        if index > 0 {
-            output.push_str("  ");
-        }
-        let value = cells.get(index).map_or("", String::as_str);
-        let value = truncate_cell(value, width);
-        output.push_str(&value);
-        output.push_str(&" ".repeat(width.saturating_sub(value.chars().count())));
-    }
+    let padded: Vec<String> = widths
+        .iter()
+        .enumerate()
+        .map(|(index, width)| format!("{:<width$}", cells.get(index).map_or("", String::as_str)))
+        .collect();
+    output.push_str(padded.join("  ").trim_end());
     output.push('\n');
-}
-
-fn truncate_cell(value: &str, width: usize) -> String {
-    if value.chars().count() <= width {
-        return value.to_owned();
-    }
-    if width == 1 {
-        return "…".to_owned();
-    }
-
-    value.chars().take(width - 1).chain(['…']).collect()
 }
 
 #[cfg(test)]
@@ -128,5 +116,20 @@ mod tests {
 
         assert!(rendered.contains("NOTE"));
         assert!(rendered.contains("first second"));
+    }
+
+    #[test]
+    fn a_long_cell_is_whole_and_does_not_widen_its_column() {
+        let long = "x".repeat(60);
+        let row = |name: &str| vec![name.to_owned(), "ok".to_owned()];
+        let rendered = render_grid(
+            &[plain_column("NAME"), plain_column("STATE")],
+            &[row("short"), row(&long)],
+        );
+
+        assert_eq!(
+            rendered,
+            format!("NAME   STATE\n-----  -----\nshort  ok\n{long}  ok\n")
+        );
     }
 }

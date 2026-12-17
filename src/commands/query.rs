@@ -7,7 +7,7 @@ use fractal::reportable_error::{Report, ReportableError};
 
 use crate::{
     cli::QueryArgs,
-    commands::{connect, tabular},
+    commands::{connect, result_set::ResultSet},
     output::{OutputFormat, print_json},
     reported::Reported,
 };
@@ -29,8 +29,8 @@ pub struct QueryResultOutput {
     offset: usize,
     limit: usize,
     next_offset: Option<usize>,
-    columns: Vec<tabular::ColumnOutput>,
-    rows: Vec<Vec<String>>,
+    #[serde(flatten)]
+    result: ResultSet,
 }
 
 pub async fn query(
@@ -102,18 +102,16 @@ fn map_query_result(
         offset,
         limit,
         next_offset,
-        columns: tabular::map_columns(result.columns),
-        rows: result.rows,
+        result: ResultSet::new(result.columns, result.rows),
     }
 }
 
 pub fn print_query(result: &QueryResultOutput, output: OutputFormat) {
-    if matches!(output, OutputFormat::Json) {
-        print_json(result);
-        return;
+    match output {
+        OutputFormat::Json => print_json(result),
+        OutputFormat::Readable => out!("{}", render_query_readable(result)),
+        OutputFormat::Raw => result.result.print_raw(result.next_offset),
     }
-
-    out!("{}", render_query_readable(result));
 }
 
 fn render_query_readable(result: &QueryResultOutput) -> String {
@@ -134,7 +132,7 @@ fn render_query_readable(result: &QueryResultOutput) -> String {
         "rows: {} of {} (offset {}, limit {})",
         result.returned, total, result.offset, result.limit
     );
-    output.push_str(&tabular::render_grid(&result.columns, &result.rows));
+    output.push_str(&result.result.grid());
     output
 }
 

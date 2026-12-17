@@ -1266,6 +1266,11 @@ pub struct TableDataArgs {
     /// Costs one extra read, and applies to JSON output only.
     #[arg(long)]
     pub(crate) types: bool,
+    /// Print only the rows, tab-separated under one header line. A tab, line
+    /// break or backslash in a cell is escaped. Errors and notes go to stderr.
+    /// Takes precedence over --output.
+    #[arg(long, default_value_t = false)]
+    pub(crate) raw: bool,
 }
 
 #[derive(Debug, Args)]
@@ -1289,6 +1294,11 @@ pub struct QueryArgs {
     /// Maximum number of rows to return, at most 5,000.
     #[arg(long, default_value_t = 100)]
     pub(crate) limit: usize,
+    /// Print only the rows, tab-separated under one header line. A tab, line
+    /// break or backslash in a cell is escaped. Errors and notes go to stderr.
+    /// Takes precedence over --output.
+    #[arg(long, default_value_t = false)]
+    pub(crate) raw: bool,
 }
 
 #[derive(Debug, Args)]

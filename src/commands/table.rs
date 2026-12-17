@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::{
     cli::{TableDataArgs, TableMetadataArgs},
-    commands::{connect, tabular},
+    commands::{connect, result_set::ResultSet, tabular},
     output::{OutputFormat, print_json},
     reported::Reported,
 };
@@ -25,8 +25,8 @@ pub struct TableDataResultOutput {
     limit: usize,
     next_offset: Option<usize>,
     executed_query: Option<String>,
-    columns: Vec<tabular::ColumnOutput>,
-    rows: Vec<Vec<String>>,
+    #[serde(flatten)]
+    result: ResultSet,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,7 +56,7 @@ pub async fn table_data(
     args: &TableDataArgs,
     output: OutputFormat,
 ) -> Result<TableDataResultOutput, Reported> {
-    // The readable grid renders values only, so there would be nowhere to put
+    // The other outputs hold values only, so there would be nowhere to put
     // what the extra read buys. Refusing beats paying for a discarded read.
     if args.types && !matches!(output, OutputFormat::Json) {
         return Err(TypesNeedJson.into());
@@ -74,7 +74,7 @@ pub async fn table_data(
     let mut output =
         map_table_data_result(profile_name, &args.name, args.offset, args.limit, result);
     if let Some(fields) = fields {
-        add_recorded_types(&mut output.columns, &fields);
+        add_recorded_types(&mut output.result.columns, &fields);
     }
     Ok(output)
 }
@@ -99,14 +99,15 @@ fn add_recorded_types(columns: &mut [tabular::ColumnOutput], fields: &[TableFiel
     }
 }
 
-/// `--types` asked for fields the readable grid cannot show.
+/// `--types` asked for fields only the JSON output can show.
 #[derive(Debug, thiserror::Error)]
 #[error("--types applies to JSON output only")]
 pub struct TypesNeedJson;
 
 impl ReportableError for TypesNeedJson {
     fn report(&self) -> Report {
-        Report::new("table_data_types_need_json").with_hint("Add --output json, or drop --types.")
+        Report::new("table_data_types_need_json")
+            .with_hint("Use --output json without --raw, or drop --types.")
     }
 }
 
@@ -168,8 +169,7 @@ fn map_table_data_result(
         limit,
         next_offset,
         executed_query: result.executed_query,
-        columns: tabular::map_columns(result.columns),
-        rows: result.rows,
+        result: ResultSet::new(result.columns, result.rows),
     }
 }
 
@@ -205,12 +205,11 @@ fn map_table_field_metadata(field: TableFieldMetadata) -> TableFieldMetadataOutp
 }
 
 pub fn print_table_data(result: &TableDataResultOutput, output: OutputFormat) {
-    if matches!(output, OutputFormat::Json) {
-        print_json(result);
-        return;
+    match output {
+        OutputFormat::Json => print_json(result),
+        OutputFormat::Readable => out!("{}", render_table_data_readable(result)),
+        OutputFormat::Raw => result.result.print_raw(result.next_offset),
     }
-
-    out!("{}", render_table_data_readable(result));
 }
 
 pub fn print_table_metadata(result: &TableMetadataResultOutput, output: OutputFormat) {
@@ -236,7 +235,7 @@ fn render_table_data_readable(result: &TableDataResultOutput) -> String {
     if let Some(query) = &result.executed_query {
         let _ = writeln!(output, "query: {query}");
     }
-    output.push_str(&tabular::render_grid(&result.columns, &result.rows));
+    output.push_str(&result.result.grid());
     output
 }
 
@@ -501,7 +500,7 @@ mod tests {
         assert_eq!(result.entity, "ZDEMO_EVENT_LOG");
         assert_eq!(result.returned, 2);
         assert_eq!(result.next_offset, Some(4));
-        assert_eq!(result.columns[0].col_type.as_deref(), Some("NUMC"));
+        assert_eq!(result.result.columns[0].col_type.as_deref(), Some("NUMC"));
     }
 
     #[test]

@@ -35,6 +35,7 @@ pub mod transport;
 pub mod undo;
 pub mod unit_test;
 
+mod result_set;
 mod tabular;
 
 use crate::reported::Reported;

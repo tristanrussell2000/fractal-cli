@@ -255,9 +255,9 @@ async fn run(cli: &Cli, output: OutputFormat) -> i32 {
             command: TableCommand::Data(args),
         } => {
             run_and_print_with_async(
-                || table_data(cli.profile.as_deref(), args, output),
+                || table_data(cli.profile.as_deref(), args, output.or_raw(args.raw)),
                 print_table_data,
-                output,
+                output.or_raw(args.raw),
             )
             .await
         }
@@ -312,8 +312,12 @@ async fn run(cli: &Cli, output: OutputFormat) -> i32 {
             .await
         }
         Command::Query(args) => {
-            run_and_print_with_async(|| query(cli.profile.as_deref(), args), print_query, output)
-                .await
+            run_and_print_with_async(
+                || query(cli.profile.as_deref(), args),
+                print_query,
+                output.or_raw(args.raw),
+            )
+            .await
         }
         Command::Transport {
             command: TransportCommand::Show(args),

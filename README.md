@@ -232,6 +232,14 @@ check's documentation, which usually names the pragma that suppresses it.
 - In a terminal, output is readable text.
 - When piped or redirected, output is JSON.
 - `--output json` or `--output readable` forces one mode.
+- `--raw` on `query` and `table data` prints only the rows, tab-separated under one header line. On
+  commands that read a source or XML, it prints only that.
+
+In JSON each row is an object, with decimals as text so that no digits are lost:
+
+```sh
+fractal query "SELECT tabclass, COUNT(*) AS n FROM dd02l GROUP BY tabclass" --output json | jq '.rows[0].N'
+```
 
 A failure has a nonzero exit code. The error goes to stderr, or in JSON mode to stdout as a document
 with a stable `code`, an optional HTTP `status`, a `message`, and where possible a `hint` and a read-only

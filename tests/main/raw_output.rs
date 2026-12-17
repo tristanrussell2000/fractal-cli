@@ -15,6 +15,24 @@ async fn read_raw(response: ResponseTemplate) -> Output {
         .respond_with(response)
         .mount(&server)
         .await;
+    run_on(
+        &server,
+        &[
+            "--output",
+            "json",
+            "edit",
+            "read",
+            "--raw",
+            "--type",
+            "CLAS",
+            "--name",
+            "ZBP_SAMPLE",
+        ],
+    )
+}
+
+/// `args` as their own process, logged in to `server`.
+fn run_on(server: &MockServer, args: &[&str]) -> Output {
     let home = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_fractal"))
@@ -40,17 +58,39 @@ async fn read_raw(response: ResponseTemplate) -> Output {
         "--default",
     ]);
     assert!(login.status.success(), "{login:?}");
-    run(&[
-        "--output",
-        "json",
-        "edit",
-        "read",
-        "--raw",
-        "--type",
-        "CLAS",
-        "--name",
-        "ZBP_SAMPLE",
-    ])
+    run(args)
+}
+
+#[tokio::test]
+async fn a_raw_query_prints_the_rows_alone_and_says_on_stderr_that_more_follow() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).insert_header("x-csrf-token", "token"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/sap/bc/adt/datapreview/freestyle"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"<dataPreview:tableData xmlns:dataPreview="http://www.sap.com/adt/dataPreview"><dataPreview:totalRows>3</dataPreview:totalRows><dataPreview:columns><dataPreview:metadata dataPreview:name="NAME" dataPreview:type="C"/><dataPreview:dataSet><dataPreview:data>A</dataPreview:data><dataPreview:data>B</dataPreview:data></dataPreview:dataSet></dataPreview:columns><dataPreview:columns><dataPreview:metadata dataPreview:name="N" dataPreview:type="8"/><dataPreview:dataSet><dataPreview:data>269 </dataPreview:data><dataPreview:data>5-</dataPreview:data></dataPreview:dataSet></dataPreview:columns></dataPreview:tableData>"#,
+        ))
+        .mount(&server)
+        .await;
+
+    let output = run_on(
+        &server,
+        &[
+            "query",
+            "SELECT name, n FROM zsample",
+            "--limit",
+            "1",
+            "--raw",
+        ],
+    );
+
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "NAME\tN\nA\t269\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("continue with --offset 1"), "{stderr}");
+    assert_eq!(output.status.code(), Some(0));
 }
 
 #[tokio::test]
