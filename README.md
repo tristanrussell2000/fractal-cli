@@ -179,7 +179,7 @@ fractal package    tree | items | create
 fractal object     search | source | xml | info | show | outline | definition | versions | version | usages | kinds
 fractal table      data | metadata | set | insert | remove
 fractal query      <complete SELECT, or - for stdin>
-fractal transport  list | show | create
+fractal transport  list | find | show | create
 fractal edit       create | read | patch | set | set-xml | check | inactive | activate | discard
 fractal message    list | set
 fractal binding    show | publish | unpublish | get
@@ -268,6 +268,12 @@ line endings and keeps the object's own:
 fractal edit read --type CLAS --name ZCL_SAMPLE --raw > zcl_sample.abap
 fractal edit set --type CLAS --name ZCL_SAMPLE --source-file zcl_sample.abap
 ```
+
+`fractal transport find` finds requests by what they hold, their text or their owner, across every
+owner and status: `--object CLAS:ZCL_SAMPLE` (a name or a `*` pattern also works, and `TABU:ZTABLE`
+finds table entries), `--text '/ui5/RA/*'`. `fractal transport show <REQUEST> --keys` adds the table
+keys each customizing entry carries, and `fractal transport create --type customizing` makes a
+customizing request.
 
 An activated service binding is not yet a service. `fractal binding publish <SRVB>`
 registers it with the gateway, as OData V2 or V4 according to the binding, and confirms it by

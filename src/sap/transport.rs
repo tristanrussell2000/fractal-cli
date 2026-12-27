@@ -1,9 +1,10 @@
 //! Change and Transport System (CTS) request management.
 //!
 //! Endpoints and media types are taken from the backend's own discovery
-//! document rather than guessed. Note that listing and creating live under
+//! document rather than guessed. Note that reading and creating live under
 //! *different* collections: `/cts/transportrequests` is the organizer view,
-//! while a new request is posted to `/cts/transports`.
+//! while a new request is posted to `/cts/transports`. Listing reads the
+//! transport tables instead; see [`super::transport_search`].
 
 use std::collections::HashSet;
 
@@ -13,6 +14,10 @@ use thiserror::Error;
 use super::{
     client::{SapClient, SapClientError},
     find_attribute_value, find_children, find_non_empty_attribute,
+    transport_search::{
+        FoundRequest, RequestSearch, RequestType, StatusFilter, TransportSearchError,
+        search_requests, timestamp, type_name,
+    },
 };
 use crate::{
     reportable_error::{Report, ReportableError},
@@ -28,63 +33,20 @@ const CREATE_REQUEST_MEDIA_TYPE: &str =
 /// The INSERT action answers in plain text, and says so itself: asking for the
 /// organizer's own media type is refused with a 406 naming `text/plain`.
 const CREATE_RESPONSE_ACCEPT: &str = "text/plain";
-/// The organizer returns a bare root element unless this representation is
-/// requested explicitly. Note this is *not* the type discovery advertises for
-/// the collection (`transportorganizer.v1+xml`, which is the create format);
-/// the backend names this one in its 406 response.
-const TRANSPORT_ORGANIZER_MEDIA_TYPE: &str =
-    "application/vnd.sap.adt.transportorganizertree.v1+xml";
 /// One request has its own representation, and it is *not* the one the
 /// request's own `adturi` link advertises (`transportrequests.v1+xml`, which is
 /// refused with a 406). As with the organizer, the backend's error names the
 /// type it will actually accept.
 const TRANSPORT_REQUEST_ACCEPT: &str = "application/vnd.sap.adt.transportorganizer.v1+xml";
-
-/// One change request, with the tasks it owns.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TransportRequest {
-    pub number: String,
-    pub description: Option<String>,
-    pub owner: Option<String>,
-    pub status: Option<String>,
-    pub target: Option<String>,
-    pub tasks: Vec<TransportTask>,
-}
-
-/// A task belonging to a request. Objects are recorded against tasks, and a
-/// task is what a developer is usually assigned, but only the parent request
-/// can be released.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TransportTask {
-    pub number: String,
-    pub description: Option<String>,
-    pub owner: Option<String>,
-    pub status: Option<String>,
-}
-
-/// Which requests to list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransportStatusFilter {
-    /// Requests that can still be changed.
-    Modifiable,
-    /// Requests already released to the next system.
-    Released,
-}
-
-impl TransportStatusFilter {
-    /// SAP's single-letter `trstatus` code.
-    const fn as_sap_code(self) -> &'static str {
-        match self {
-            Self::Modifiable => "D",
-            Self::Released => "R",
-        }
-    }
-}
+/// What the organizer collection accepts, per discovery, and what it creates
+/// a request from.
+const ORGANIZER_CREATE_MEDIA_TYPE: &str = "application/vnd.sap.adt.transportorganizer.v1+xml";
 
 /// A newly created change request, as SAP recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedTransportRequest {
     pub number: String,
+    pub request_type: RequestType,
     pub description: String,
     pub package: Option<String>,
     /// Where this request will transport to, read back from the organizer.
@@ -129,6 +91,11 @@ impl TransportTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportRequestDetail {
     pub number: String,
+    /// `workbench`, `customizing` or `copies`.
+    pub request_type: Option<String>,
+    /// `YYYY-MM-DD HH:MM:SS`, the system's time.
+    pub changed_at: Option<String>,
+    pub source_client: Option<String>,
     pub description: Option<String>,
     pub owner: Option<String>,
     pub status: Option<String>,
@@ -264,6 +231,14 @@ fn parse_transport_request_detail(
         number: find_attribute_value(request, "number")
             .unwrap_or_default()
             .to_owned(),
+        request_type: find_non_empty_attribute(request, "type").map(|code| type_name(&code)),
+        changed_at: find_non_empty_attribute(request, "lastchanged_timestamp").map(|stamp| {
+            timestamp(
+                stamp.get(..8).unwrap_or(&stamp),
+                stamp.get(8..).unwrap_or(""),
+            )
+        }),
+        source_client: find_non_empty_attribute(request, "source_client"),
         description: find_non_empty_attribute(request, "desc"),
         owner: find_non_empty_attribute(request, "owner"),
         status: find_non_empty_attribute(request, "status"),
@@ -349,26 +324,6 @@ fn read_object(node: roxmltree::Node<'_, '_>) -> TransportObject {
     }
 }
 
-/// A failure while reading the transport organizer.
-#[derive(Debug, Error)]
-pub enum TransportListError {
-    #[error("could not read transport requests: {0}")]
-    Request(#[source] SapClientError),
-    #[error("SAP returned malformed transport XML: {0}")]
-    Parse(#[source] roxmltree::Error),
-}
-
-impl ReportableError for TransportListError {
-    fn report(&self) -> Report {
-        match self {
-            Self::Request(error) => error.report().with_code("transport_request_failed"),
-            Self::Parse(_) => Report::new("transport_response_invalid").with_hint(
-                "The SAP transport organizer response did not match the expected ADT XML.",
-            ),
-        }
-    }
-}
-
 /// A failure while creating a change request.
 ///
 /// Creating reads the organizer as well as posting, so the same listing
@@ -381,16 +336,16 @@ impl ReportableError for TransportListError {
 pub enum TransportCreateError {
     #[error("a new transport request needs a non-blank description")]
     BlankDescription,
-    #[error("a new transport request needs a package")]
+    #[error("a new workbench request needs a package")]
     BlankPackage,
     /// Failed before anything was created.
     #[error("could not read the existing requests before creating: {0}")]
-    Precheck(#[source] TransportListError),
+    Precheck(#[source] TransportSearchError),
     #[error("the transport-creation request failed: {0}")]
     Request(#[source] SapClientError),
     /// The request was created; the read that would name it failed.
-    #[error("the request was created, but the organizer could not be read to name it: {0}")]
-    Unverified(#[source] TransportListError),
+    #[error("the request was created, but the requests could not be read to name it: {0}")]
+    Unverified(#[source] TransportSearchError),
     /// The request was created; which one it is could not be established.
     #[error(
         "the request was created, but its number could not be determined ({} candidate(s))",
@@ -447,41 +402,7 @@ fn describe_candidates(candidates: &[String]) -> String {
     }
 }
 
-/// Lists change requests owned by one user.
-///
-/// # Errors
-///
-/// Returns [`TransportListError`] when the request fails or its XML cannot be
-/// parsed.
-pub async fn list_transport_requests(
-    sap: &SapClient,
-    owner: &str,
-    status: TransportStatusFilter,
-) -> Result<Vec<TransportRequest>, TransportListError> {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        "Accept",
-        HeaderValue::from_static(TRANSPORT_ORGANIZER_MEDIA_TYPE),
-    );
-    let response = sap
-        .get_bytes_with_query_and_headers(
-            TRANSPORT_REQUESTS_PATH,
-            &[
-                ("user", owner),
-                ("targets", "true"),
-                ("requestStatus", status.as_sap_code()),
-                // Workbench requests only: customizing requests do not carry
-                // the repository objects this CLI edits.
-                ("requestType", "K"),
-            ],
-            headers,
-        )
-        .await
-        .map_err(TransportListError::Request)?;
-    parse_transport_requests(&String::from_utf8_lossy(&response))
-}
-
-/// Creates a workbench change request and returns its number.
+/// Creates a workbench or customizing request and returns its number.
 ///
 /// The number is not in the response. This backend answers the INSERT action
 /// with HTTP 200, an empty body and no `Location`, so the request is created
@@ -496,25 +417,37 @@ pub async fn list_transport_requests(
 /// The variant says whether a request now exists.
 pub async fn create_transport_request(
     sap: &mut SapClient,
+    request_type: RequestType,
     description: &str,
-    package: &str,
+    package: Option<&str>,
     owner: &str,
 ) -> Result<CreatedTransportRequest, TransportCreateError> {
     let description = description.trim();
     if description.is_empty() {
         return Err(TransportCreateError::BlankDescription);
     }
-    let package = package.trim();
-    if package.is_empty() {
-        return Err(TransportCreateError::BlankPackage);
-    }
+    let package = package.map(str::trim).filter(|package| !package.is_empty());
+    let (path, query, body, content_type, accept) = match (request_type, package) {
+        (RequestType::Workbench, None) => return Err(TransportCreateError::BlankPackage),
+        (RequestType::Workbench, Some(package)) => (
+            TRANSPORTS_PATH,
+            &[("_action", "INSERT")][..],
+            create_request_body(description, package),
+            CREATE_REQUEST_MEDIA_TYPE,
+            CREATE_RESPONSE_ACCEPT,
+        ),
+        (_, _) => (
+            TRANSPORT_REQUESTS_PATH,
+            &[][..],
+            organizer_request_body(request_type, description, owner),
+            ORGANIZER_CREATE_MEDIA_TYPE,
+            ORGANIZER_CREATE_MEDIA_TYPE,
+        ),
+    };
 
     let mut headers = HeaderMap::new();
-    headers.insert(
-        "Content-Type",
-        HeaderValue::from_static(CREATE_REQUEST_MEDIA_TYPE),
-    );
-    headers.insert("Accept", HeaderValue::from_static(CREATE_RESPONSE_ACCEPT));
+    headers.insert("Content-Type", HeaderValue::from_static(content_type));
+    headers.insert("Accept", HeaderValue::from_static(accept));
 
     // Taken before the creation, so the new request can be recognised by not
     // being here.
@@ -523,12 +456,7 @@ pub async fn create_transport_request(
         .map_err(TransportCreateError::Precheck)?;
 
     let (body, location) = sap
-        .post_text_with_location(
-            TRANSPORTS_PATH,
-            &[("_action", "INSERT")],
-            Some(&create_request_body(description, package)),
-            headers,
-        )
+        .post_text_with_location(path, query, Some(&body), headers)
         .await
         .map_err(TransportCreateError::Request)?;
 
@@ -538,7 +466,7 @@ pub async fn create_transport_request(
     // is never in the response.
     // Past this point the request exists, so a failure here must not read as
     // "nothing happened".
-    let recorded = list_transport_requests(sap, owner, TransportStatusFilter::Modifiable)
+    let recorded = own_modifiable_requests(sap, owner)
         .await
         .map_err(TransportCreateError::Unverified)?;
     let response = format!("{} {body}", location.unwrap_or_default());
@@ -558,8 +486,9 @@ pub async fn create_transport_request(
 
     Ok(CreatedTransportRequest {
         number,
+        request_type,
         description: description.to_owned(),
-        package: Some(package.to_owned()),
+        package: package.map(str::to_owned),
         target,
     })
 }
@@ -578,6 +507,10 @@ pub async fn create_transport_request(
 /// `REQUEST_PROJECT`/`REQUEST_CHANGE_GUID` fields); that shape is rejected by
 /// this endpoint. Prefer confirming against a working client over the
 /// plausible-looking one.
+///
+/// `REQUEST_TYPE` is not honoured: `W` is answered with a workbench request
+/// holding an unclassified task, so this endpoint cannot make a customizing
+/// request.
 fn create_request_body(description: &str, package: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><asx:abap xmlns:asx=\"http://www.sap.com/abapxml\" version=\"1.0\"><asx:values><DATA><OPERATION>I</OPERATION><DEVCLASS>{}</DEVCLASS><REQUEST_TEXT>{}</REQUEST_TEXT><REF></REF><REQUEST_TYPE>K</REQUEST_TYPE></DATA></asx:values></asx:abap>",
@@ -586,18 +519,45 @@ fn create_request_body(description: &str, package: &str) -> String {
     )
 }
 
+/// The organizer's own form of a new request, as its collection accepts it.
+fn organizer_request_body(request_type: RequestType, description: &str, owner: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><tm:root xmlns:tm=\"http://www.sap.com/cts/adt/tm\" tm:useraction=\"newrequest\"><tm:request tm:desc=\"{}\" tm:type=\"{}\" tm:target=\"\" tm:cts_project=\"\"><tm:task tm:owner=\"{}\"/></tm:request></tm:root>",
+        xml_escape(description).replace('"', "&quot;"),
+        request_type.code(),
+        xml_escape(owner).replace('"', "&quot;")
+    )
+}
+
+async fn own_modifiable_requests(
+    sap: &mut SapClient,
+    owner: &str,
+) -> Result<Vec<FoundRequest>, TransportSearchError> {
+    Ok(search_requests(
+        sap,
+        &RequestSearch {
+            owner: Some(owner.to_owned()),
+            object: None,
+            text: None,
+            request_type: None,
+            status: StatusFilter::Modifiable,
+            limit: 1_000,
+        },
+    )
+    .await?
+    .requests)
+}
+
 /// The numbers of the requests `owner` can currently change.
 async fn existing_request_numbers(
-    sap: &SapClient,
+    sap: &mut SapClient,
     owner: &str,
-) -> Result<HashSet<String>, TransportListError> {
-    Ok(
-        list_transport_requests(sap, owner, TransportStatusFilter::Modifiable)
-            .await?
-            .into_iter()
-            .map(|request| request.number)
-            .collect(),
-    )
+) -> Result<HashSet<String>, TransportSearchError> {
+    Ok(own_modifiable_requests(sap, owner)
+        .await?
+        .into_iter()
+        .map(|request| request.number)
+        .collect())
 }
 
 /// The number of the request that appeared, for a backend that does not report
@@ -609,7 +569,7 @@ async fn existing_request_numbers(
 /// transport is worse than naming none — the caller would go on to put objects
 /// into somebody else's request.
 fn created_request_number(
-    recorded: &[TransportRequest],
+    recorded: &[FoundRequest],
     existing: &HashSet<String>,
     description: &str,
 ) -> Result<String, TransportCreateError> {
@@ -676,138 +636,9 @@ fn xml_escape(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// The system a request will transport to, or `None` when it is local.
-///
-/// SAP sends `tm:target=""` on every request and carries the real value on the
-/// `tm:target` node the request is grouped under. Reading the request's own
-/// attribute therefore reports *every* request as having no target, which hides
-/// the one distinction that matters here: a request with no target can hold
-/// objects but can never be released onward.
-///
-/// The request's own attribute is still preferred when SAP does fill it in,
-/// since it is the more specific of the two.
-fn request_target(node: roxmltree::Node<'_, '_>) -> Option<String> {
-    find_non_empty_attribute(node, "target").or_else(|| {
-        node.ancestors()
-            .find(|ancestor| ancestor.is_element() && ancestor.tag_name().name() == "target")
-            .and_then(|group| find_non_empty_attribute(group, "name"))
-    })
-}
-
-fn parse_transport_requests(xml: &str) -> Result<Vec<TransportRequest>, TransportListError> {
-    let document = roxmltree::Document::parse(xml).map_err(TransportListError::Parse)?;
-    Ok(document
-        .descendants()
-        .filter(|node| node.is_element() && node.tag_name().name() == "request")
-        .map(|node| TransportRequest {
-            number: find_attribute_value(node, "number")
-                .unwrap_or_default()
-                .to_owned(),
-            description: find_non_empty_attribute(node, "desc"),
-            owner: find_non_empty_attribute(node, "owner"),
-            status: find_non_empty_attribute(node, "status"),
-            target: request_target(node),
-            tasks: node
-                .children()
-                .filter(|task| task.is_element() && task.tag_name().name() == "task")
-                .map(|task| TransportTask {
-                    number: find_attribute_value(task, "number")
-                        .unwrap_or_default()
-                        .to_owned(),
-                    description: find_non_empty_attribute(task, "desc"),
-                    owner: find_non_empty_attribute(task, "owner"),
-                    status: find_non_empty_attribute(task, "status"),
-                })
-                .collect(),
-        })
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Trimmed to the nesting that matters, but with the attributes exactly as
-    /// a live backend sends them: the organizer wraps requests in a category
-    /// and a target, tasks are children of their request, and every request
-    /// carries `tm:target=""` regardless of where it will transport to.
-    const ORGANIZER_TREE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<tm:root xmlns:tm="http://www.sap.com/cts/adt/tm" xmlns:adtcore="http://www.sap.com/adt/core" adtcore:name="DEVELOPER">
-  <tm:workbench tm:category="Workbench">
-    <tm:target tm:name="QA1" tm:desc="Virtual System for Transport Targets">
-      <tm:modifiable tm:status="Modifiable">
-        <tm:request tm:number="AB1K900001" tm:owner="DEVELOPER" tm:desc="Sample request" tm:type="K" tm:status="D" tm:target="" tm:target_desc="">
-          <tm:long_desc/>
-          <atom:link xmlns:atom="http://www.w3.org/2005/Atom" href="/sap/bc/adt/cts/transportrequests/AB1K900001" rel="http://www.sap.com/cts/relations/adturi"/>
-          <tm:task tm:number="AB1K900002" tm:parent="AB1K900001" tm:owner="DEVELOPER" tm:desc="Sample task" tm:status="D"/>
-        </tm:request>
-        <tm:request tm:number="AB1K900003" tm:owner="DEVELOPER" tm:desc="" tm:type="K" tm:status="D" tm:target="">
-        </tm:request>
-      </tm:modifiable>
-    </tm:target>
-  </tm:workbench>
-</tm:root>"#;
-
-    #[test]
-    fn reads_requests_and_their_tasks_out_of_the_organizer_tree() {
-        let requests = parse_transport_requests(ORGANIZER_TREE).unwrap();
-
-        assert_eq!(requests.len(), 2);
-        let first = &requests[0];
-        assert_eq!(first.number, "AB1K900001");
-        assert_eq!(first.description.as_deref(), Some("Sample request"));
-        assert_eq!(first.owner.as_deref(), Some("DEVELOPER"));
-        // From the group the request sits in, not from the request itself,
-        // which SAP leaves empty.
-        assert_eq!(first.target.as_deref(), Some("QA1"));
-        assert_eq!(first.tasks.len(), 1);
-        assert_eq!(first.tasks[0].number, "AB1K900002");
-        assert_eq!(first.tasks[0].description.as_deref(), Some("Sample task"));
-    }
-
-    #[test]
-    fn treats_the_empty_attributes_sap_always_sends_as_absent() {
-        // SAP sends `tm:desc=""` rather than omitting the attribute.
-        let requests = parse_transport_requests(ORGANIZER_TREE).unwrap();
-        let second = &requests[1];
-
-        assert_eq!(second.number, "AB1K900003");
-        assert_eq!(second.description, None);
-        assert!(second.tasks.is_empty());
-    }
-
-    #[test]
-    fn reports_no_target_for_a_request_outside_any_target_group() {
-        // A request with no target is local: it can hold objects but can never
-        // be released onward, which is the difference this field exists to
-        // show. Reading `tm:target` off the request reported *every* request
-        // as local, including ones the organizer files under a target.
-        let ungrouped = r#"<tm:root xmlns:tm="http://www.sap.com/cts/adt/tm">
-  <tm:workbench tm:category="Workbench">
-    <tm:request tm:number="AB1K900007" tm:owner="DEVELOPER" tm:desc="Local" tm:type="K" tm:status="D" tm:target=""/>
-  </tm:workbench>
-</tm:root>"#;
-
-        let requests = parse_transport_requests(ungrouped).unwrap();
-
-        assert_eq!(requests[0].number, "AB1K900007");
-        assert_eq!(requests[0].target, None);
-    }
-
-    #[test]
-    fn an_empty_tree_is_not_an_error() {
-        let empty = r#"<tm:root xmlns:tm="http://www.sap.com/cts/adt/tm"/>"#;
-
-        assert!(parse_transport_requests(empty).unwrap().is_empty());
-    }
-
-    #[test]
-    fn rejects_malformed_transport_xml() {
-        let error = parse_transport_requests("<not-closed").unwrap_err();
-
-        assert_eq!(error.code(), "transport_response_invalid");
-        assert!(error.hint().is_some());
-    }
 
     #[test]
     fn reads_the_number_out_of_a_cts_object_record_uri() {
@@ -833,13 +664,19 @@ mod tests {
     }
 
     #[test]
-    fn finds_no_number_in_the_empty_response_this_backend_sends() {
-        assert_eq!(parse_created_request_number(" "), None);
+    fn the_organizer_form_escapes_what_it_quotes() {
+        let body =
+            organizer_request_body(RequestType::Customizing, r#"Rates "Q1" & <more>"#, "DEV");
+        assert!(
+            body.contains(r#"tm:desc="Rates &quot;Q1&quot; &amp; &lt;more&gt;""#),
+            "{body}"
+        );
+        assert!(body.contains(r#"tm:type="W""#));
+        assert!(body.contains(r#"<tm:task tm:owner="DEV"/>"#));
     }
 
     #[test]
-    fn maps_the_status_filter_to_saps_codes() {
-        assert_eq!(TransportStatusFilter::Modifiable.as_sap_code(), "D");
-        assert_eq!(TransportStatusFilter::Released.as_sap_code(), "R");
+    fn finds_no_number_in_the_empty_response_this_backend_sends() {
+        assert_eq!(parse_created_request_number(" "), None);
     }
 }

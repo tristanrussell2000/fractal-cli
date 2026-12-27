@@ -8,11 +8,9 @@
 //!
 //! The response is the awkward part. This backend answers HTTP 200 with an
 //! empty body and no `Location` — the request is created and SAP says nothing
-//! about which one it is — so the number is recovered by listing the owner's
-//! modifiable requests before and after. These tests pin that, because the
+//! about which one it is — so the number is recovered by reading the owner's
+//! modifiable requests from the transport tables before and after. These tests pin that, because the
 //! failure mode is creating a real transport and reporting failure.
-
-use std::fmt::Write;
 
 use fractal::{
     config::Profile,
@@ -20,6 +18,7 @@ use fractal::{
     sap::{
         client::SapClient,
         transport::{TransportCreateError, TransportTarget, create_transport_request},
+        transport_search::RequestType,
     },
 };
 use wiremock::{
@@ -27,7 +26,11 @@ use wiremock::{
     matchers::{body_string_contains, header, method, path, query_param},
 };
 
+use super::transport_tables::{self, FREESTYLE_PATH, mount_no_details, request_query};
+
 const ORGANIZER_PATH: &str = "/sap/bc/adt/cts/transportrequests";
+const ORGANIZER_MEDIA_TYPE: &str = "application/vnd.sap.adt.transportorganizer.v1+xml";
+
 const CREATE_PATH: &str = "/sap/bc/adt/cts/transports";
 const CREATE_MEDIA_TYPE: &str =
     "application/vnd.sap.as+xml; charset=UTF-8; dataname=com.sap.adt.CTS.Request";
@@ -46,59 +49,43 @@ fn profile(base_url: String) -> Profile {
     }
 }
 
-/// An organizer tree grouping the given requests under target `QA1`.
-///
-/// `tm:target=""` on the request is what a live backend sends; the target is
-/// named only on the group.
 fn tree(requests: &[(&str, &str)]) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<tm:root xmlns:tm="http://www.sap.com/cts/adt/tm" xmlns:adtcore="http://www.sap.com/adt/core">
-  <tm:workbench tm:category="Workbench"><tm:target tm:name="QA1"><tm:modifiable tm:status="Modifiable">{}</tm:modifiable></tm:target></tm:workbench>
-</tm:root>"#,
-        rows(requests)
-    )
+    let rows = requests
+        .iter()
+        .map(|(number, text)| (*number, *text, "QA1"))
+        .collect::<Vec<_>>();
+    transport_tables::requests(&rows)
 }
 
-/// The same requests with no enclosing target group: SAP filed them as local.
+/// The same requests with no target: SAP filed them as local.
 fn local_tree(requests: &[(&str, &str)]) -> String {
-    format!(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<tm:root xmlns:tm="http://www.sap.com/cts/adt/tm" xmlns:adtcore="http://www.sap.com/adt/core">
-  <tm:workbench tm:category="Workbench"><tm:modifiable tm:status="Modifiable">{}</tm:modifiable></tm:workbench>
-</tm:root>"#,
-        rows(requests)
-    )
+    let rows = requests
+        .iter()
+        .map(|(number, text)| (*number, *text, ""))
+        .collect::<Vec<_>>();
+    transport_tables::requests(&rows)
 }
 
-fn rows(requests: &[(&str, &str)]) -> String {
-    let mut rows = String::new();
-    for (number, description) in requests {
-        let _ = write!(
-            rows,
-            r#"<tm:request tm:number="{number}" tm:owner="DEVELOPER" tm:desc="{description}" tm:type="K" tm:status="D" tm:target=""/>"#
-        );
-    }
-    rows
-}
-
-/// Answers the two organizer reads in order: `before`, then `after`.
+/// Answers the two request reads in order: `before`, then `after`.
 ///
 /// Registration order plus `up_to_n_times(1)` is what makes them distinct;
-/// the two requests are otherwise identical.
+/// the two reads are otherwise identical.
 async fn mount_listings(server: &MockServer, before: &str, after: &str) {
-    Mock::given(method("GET"))
-        .and(path(ORGANIZER_PATH))
+    Mock::given(method("POST"))
+        .and(path(FREESTYLE_PATH))
+        .and(request_query())
         .respond_with(ResponseTemplate::new(200).set_body_string(before))
         .up_to_n_times(1)
         .expect(1)
         .mount(server)
         .await;
-    Mock::given(method("GET"))
-        .and(path(ORGANIZER_PATH))
+    Mock::given(method("POST"))
+        .and(path(FREESTYLE_PATH))
+        .and(request_query())
         .respond_with(ResponseTemplate::new(200).set_body_string(after))
         .mount(server)
         .await;
+    mount_no_details(server).await;
 }
 
 /// The creation POST, answered the way the live backend answers it.
@@ -150,8 +137,9 @@ async fn recovers_the_number_of_the_request_that_appeared() {
 
     let created = create_transport_request(
         &mut client(&server).await,
+        RequestType::Workbench,
         DESCRIPTION,
-        "ZDEMO",
+        Some("ZDEMO"),
         "DEVELOPER",
     )
     .await
@@ -181,22 +169,23 @@ async fn reports_a_request_sap_filed_as_local() {
 
     let created = create_transport_request(
         &mut client(&server).await,
+        RequestType::Workbench,
         DESCRIPTION,
-        "ZDEMO",
+        Some("ZDEMO"),
         "DEVELOPER",
     )
     .await
     .unwrap();
 
     assert_eq!(created.number, "AB1K900005");
-    // Seen in the organizer with no target group: local, not merely unseen.
+    // Seen in the tables with no target: local, not merely unseen.
     assert_eq!(created.target, TransportTarget::Local);
     server.verify().await;
 }
 
 #[tokio::test]
 async fn prefers_a_number_the_backend_reports_over_the_one_that_appeared() {
-    // Other releases answer with a CTS object-record URI. The organizer is
+    // Other releases answer with a CTS object-record URI. The requests are
     // still read again — the target is never in the response — but the number
     // the backend gave wins over the one the listing implies.
     let server = MockServer::start().await;
@@ -223,8 +212,9 @@ async fn prefers_a_number_the_backend_reports_over_the_one_that_appeared() {
 
     let created = create_transport_request(
         &mut client(&server).await,
+        RequestType::Workbench,
         DESCRIPTION,
-        "ZDEMO",
+        Some("ZDEMO"),
         "DEVELOPER",
     )
     .await
@@ -259,8 +249,9 @@ async fn a_request_the_organizer_never_showed_has_an_unknown_target_not_a_local_
 
     let created = create_transport_request(
         &mut client(&server).await,
+        RequestType::Workbench,
         DESCRIPTION,
-        "ZDEMO",
+        Some("ZDEMO"),
         "DEVELOPER",
     )
     .await
@@ -287,8 +278,9 @@ async fn tells_two_simultaneous_new_requests_apart_by_description() {
 
     let created = create_transport_request(
         &mut client(&server).await,
+        RequestType::Workbench,
         DESCRIPTION,
-        "ZDEMO",
+        Some("ZDEMO"),
         "DEVELOPER",
     )
     .await
@@ -313,8 +305,9 @@ async fn refuses_to_guess_when_the_new_request_cannot_be_told_apart() {
 
     let error = create_transport_request(
         &mut client(&server).await,
+        RequestType::Workbench,
         DESCRIPTION,
-        "ZDEMO",
+        Some("ZDEMO"),
         "DEVELOPER",
     )
     .await
@@ -340,8 +333,9 @@ async fn reports_a_creation_that_left_no_visible_request() {
 
     let error = create_transport_request(
         &mut client(&server).await,
+        RequestType::Workbench,
         DESCRIPTION,
-        "ZDEMO",
+        Some("ZDEMO"),
         "DEVELOPER",
     )
     .await
@@ -362,16 +356,17 @@ async fn the_same_listing_failure_reads_differently_on_each_side_of_the_post() {
     // after it the request does, and retrying would mint a second one and
     // strand the first.
     let before = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path(ORGANIZER_PATH))
-        .respond_with(ResponseTemplate::new(500).set_body_string("organizer unavailable"))
+    Mock::given(method("POST"))
+        .and(path(FREESTYLE_PATH))
+        .respond_with(ResponseTemplate::new(500).set_body_string("tables unavailable"))
         .mount(&before)
         .await;
 
     let failed_early = create_transport_request(
         &mut client(&before).await,
+        RequestType::Workbench,
         DESCRIPTION,
-        "ZDEMO",
+        Some("ZDEMO"),
         "DEVELOPER",
     )
     .await
@@ -386,34 +381,39 @@ async fn the_same_listing_failure_reads_differently_on_each_side_of_the_post() {
     );
     // Nothing to go looking for, so nothing to suggest.
     assert_eq!(failed_early.suggested_command(), None);
-    // The POST is never reached: no POST mock is mounted, and one would 404.
+    // The creation is never reached: no mock is mounted for it.
     assert!(
         before
             .received_requests()
             .await
             .unwrap()
             .iter()
-            .all(|request| request.method != wiremock::http::Method::POST)
+            .all(|request| request.url.path() != CREATE_PATH)
     );
 
     let after = MockServer::start().await;
     mount_creation(&after).await;
-    Mock::given(method("GET"))
-        .and(path(ORGANIZER_PATH))
+    Mock::given(method("POST"))
+        .and(path(FREESTYLE_PATH))
         .respond_with(ResponseTemplate::new(200).set_body_string(tree(&[])))
         .up_to_n_times(1)
         .mount(&after)
         .await;
-    Mock::given(method("GET"))
-        .and(path(ORGANIZER_PATH))
-        .respond_with(ResponseTemplate::new(500).set_body_string("organizer unavailable"))
+    Mock::given(method("POST"))
+        .and(path(FREESTYLE_PATH))
+        .respond_with(ResponseTemplate::new(500).set_body_string("tables unavailable"))
         .mount(&after)
         .await;
 
-    let failed_late =
-        create_transport_request(&mut client(&after).await, DESCRIPTION, "ZDEMO", "DEVELOPER")
-            .await
-            .unwrap_err();
+    let failed_late = create_transport_request(
+        &mut client(&after).await,
+        RequestType::Workbench,
+        DESCRIPTION,
+        Some("ZDEMO"),
+        "DEVELOPER",
+    )
+    .await
+    .unwrap_err();
 
     assert_eq!(failed_late.code(), "transport_create_unverified");
     let hint = failed_late.hint().unwrap();
@@ -429,8 +429,8 @@ async fn the_same_listing_failure_reads_differently_on_each_side_of_the_post() {
 #[tokio::test]
 async fn a_rejected_creation_says_no_request_was_created() {
     let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path(ORGANIZER_PATH))
+    Mock::given(method("POST"))
+        .and(path(FREESTYLE_PATH))
         .respond_with(ResponseTemplate::new(200).set_body_string(tree(&[])))
         .mount(&server)
         .await;
@@ -447,8 +447,9 @@ async fn a_rejected_creation_says_no_request_was_created() {
 
     let error = create_transport_request(
         &mut client(&server).await,
+        RequestType::Workbench,
         DESCRIPTION,
-        "ZDEMO",
+        Some("ZDEMO"),
         "DEVELOPER",
     )
     .await
@@ -464,17 +465,60 @@ async fn a_rejected_creation_says_no_request_was_created() {
 async fn a_blank_description_or_package_never_reaches_sap() {
     let server = MockServer::start().await;
 
-    let blank_description =
-        create_transport_request(&mut client(&server).await, "   ", "ZDEMO", "DEVELOPER")
-            .await
-            .unwrap_err();
-    let blank_package =
-        create_transport_request(&mut client(&server).await, DESCRIPTION, " ", "DEVELOPER")
-            .await
-            .unwrap_err();
+    let blank_description = create_transport_request(
+        &mut client(&server).await,
+        RequestType::Workbench,
+        "   ",
+        Some("ZDEMO"),
+        "DEVELOPER",
+    )
+    .await
+    .unwrap_err();
+    let blank_package = create_transport_request(
+        &mut client(&server).await,
+        RequestType::Workbench,
+        DESCRIPTION,
+        Some(" "),
+        "DEVELOPER",
+    )
+    .await
+    .unwrap_err();
 
     assert_eq!(blank_description.code(), "blank_transport_description");
     assert_eq!(blank_package.code(), "blank_transport_package");
     // No mocks are mounted, so any request at all would have been a 404.
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_customizing_request_is_made_in_the_organizer_without_a_package() {
+    // The INSERT ignores the request type and makes a workbench request, so a
+    // customizing request goes to the organizer collection in its own form.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(ORGANIZER_PATH))
+        .and(header("content-type", ORGANIZER_MEDIA_TYPE))
+        .and(body_string_contains(r#"tm:useraction="newrequest""#))
+        .and(body_string_contains(r#"tm:type="W""#))
+        .and(body_string_contains(format!(r#"tm:desc="{DESCRIPTION}""#)))
+        .and(body_string_contains(r#"<tm:task tm:owner="DEVELOPER"/>"#))
+        .respond_with(ResponseTemplate::new(200).set_body_string(""))
+        .expect(1)
+        .mount(&server)
+        .await;
+    mount_listings(&server, &tree(&[]), &tree(&[("AB1K900005", DESCRIPTION)])).await;
+
+    let created = create_transport_request(
+        &mut client(&server).await,
+        RequestType::Customizing,
+        DESCRIPTION,
+        None,
+        "DEVELOPER",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(created.number, "AB1K900005");
+    assert_eq!(created.package, None);
+    server.verify().await;
 }

@@ -4,85 +4,140 @@ use serde::Serialize;
 
 use super::connect;
 use crate::{
-    cli::{TransportCreateArgs, TransportListArgs, TransportShowArgs},
+    cli::{
+        CreateRequestTypeArg, RequestStatusArg, RequestTypeArg, TransportCreateArgs,
+        TransportFindArgs, TransportListArgs, TransportShowArgs,
+    },
     output::{OutputFormat, print_json},
     reported::Reported,
 };
-use fractal::sap::transport::{
-    CreatedTransportRequest, TransportObject, TransportRequest, TransportRequestDetail,
-    TransportStatusFilter, TransportTarget, create_transport_request, list_transport_requests,
-    show_transport_request,
+use fractal::sap::{
+    transport::{
+        CreatedTransportRequest, TransportObject, TransportRequestDetail, TransportTarget,
+        create_transport_request, show_transport_request,
+    },
+    transport_search::{
+        FoundRequest, RequestSearch, RequestType, StatusFilter, TableKey, read_table_keys,
+        search_requests,
+    },
 };
 use fractal::suggested_command::{self, writes};
 
 #[derive(Debug, Serialize)]
 pub struct TransportTaskOutput {
     number: String,
+    #[serde(rename = "type")]
+    task_type: String,
+    status: String,
+    owner: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    owner: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FoundObjectOutput {
+    /// The request or task the entry is recorded in.
+    recorded_in: String,
+    program_id: String,
+    object_type: String,
+    name: String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct TransportRequestOutput {
     number: String,
+    #[serde(rename = "type")]
+    request_type: String,
+    status: String,
+    owner: String,
+    changed_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    owner: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<String>,
+    /// Absent for a local request, which can never be released onward.
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<String>,
     tasks: Vec<TransportTaskOutput>,
+    /// The entries that matched `--object`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    objects: Vec<FoundObjectOutput>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct TransportListOutput {
     ok: bool,
     profile: String,
-    user: String,
-    status_filter: String,
-    total: usize,
+    returned: usize,
+    /// More requests match than `--limit` allowed.
+    more: bool,
     requests: Vec<TransportRequestOutput>,
+}
+
+const fn request_type(arg: RequestTypeArg) -> RequestType {
+    match arg {
+        RequestTypeArg::Workbench => RequestType::Workbench,
+        RequestTypeArg::Customizing => RequestType::Customizing,
+        RequestTypeArg::Copies => RequestType::Copies,
+    }
+}
+
+const fn status_filter(arg: RequestStatusArg) -> StatusFilter {
+    match arg {
+        RequestStatusArg::Modifiable => StatusFilter::Modifiable,
+        RequestStatusArg::Released => StatusFilter::Released,
+        RequestStatusArg::Any => StatusFilter::Any,
+    }
 }
 
 /// # Errors
 ///
-/// Returns [`Reported`] when the profile cannot be opened or SAP rejects the
-/// transport-organizer request.
+/// Returns [`Reported`] when the profile cannot be opened or the transport
+/// tables cannot be read.
 pub async fn transport_list(
     explicit_profile: Option<&str>,
     args: &TransportListArgs,
 ) -> Result<TransportListOutput, Reported> {
-    let (profile_name, profile, client) = connect(explicit_profile).await?;
-    let user = args
-        .user
-        .clone()
-        .unwrap_or_else(|| profile.username.clone())
-        .to_uppercase();
-    let status = if args.released {
-        TransportStatusFilter::Released
-    } else {
-        TransportStatusFilter::Modifiable
+    let (profile_name, profile, mut client) = connect(explicit_profile).await?;
+    let search = RequestSearch {
+        owner: Some(args.user.clone().unwrap_or(profile.username)),
+        object: None,
+        text: None,
+        request_type: args.request_type.map(request_type),
+        status: status_filter(args.status),
+        limit: args.limit,
     };
-    let requests = list_transport_requests(&client, &user, status).await?;
+    let result = search_requests(&mut client, &search).await?;
+    Ok(map_requests(profile_name, result.requests, result.more))
+}
 
-    Ok(TransportListOutput {
+/// # Errors
+///
+/// Returns [`Reported`] for a malformed `--object`, or when the profile cannot
+/// be opened or the transport tables cannot be read.
+pub async fn transport_find(
+    explicit_profile: Option<&str>,
+    args: &TransportFindArgs,
+) -> Result<TransportListOutput, Reported> {
+    let (profile_name, _profile, mut client) = connect(explicit_profile).await?;
+    let search = RequestSearch {
+        owner: args.user.clone(),
+        object: args.object.clone(),
+        text: args.text.clone(),
+        request_type: args.request_type.map(request_type),
+        status: status_filter(args.status),
+        limit: args.limit,
+    };
+    let result = search_requests(&mut client, &search).await?;
+    Ok(map_requests(profile_name, result.requests, result.more))
+}
+
+fn map_requests(profile: String, requests: Vec<FoundRequest>, more: bool) -> TransportListOutput {
+    TransportListOutput {
         ok: true,
-        profile: profile_name,
-        user,
-        status_filter: if args.released {
-            "released".to_owned()
-        } else {
-            "modifiable".to_owned()
-        },
-        total: requests.len(),
+        profile,
+        returned: requests.len(),
+        more,
         requests: requests.into_iter().map(map_request).collect(),
-    })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -114,8 +169,18 @@ pub async fn transport_create(
     // The new request is found by listing the profile user's own requests, so
     // creation is scoped to whoever is logged in.
     let owner = profile.username.to_uppercase();
-    let created =
-        create_transport_request(&mut client, &args.description, &args.package, &owner).await?;
+    let request_type = match args.request_type {
+        CreateRequestTypeArg::Workbench => RequestType::Workbench,
+        CreateRequestTypeArg::Customizing => RequestType::Customizing,
+    };
+    let created = create_transport_request(
+        &mut client,
+        request_type,
+        &args.description,
+        args.package.as_deref(),
+        &owner,
+    )
+    .await?;
     Ok(map_created_request(profile_name, created))
 }
 
@@ -144,13 +209,25 @@ pub fn print_transport_create(result: &TransportCreateOutput, output: OutputForm
 }
 
 fn map_created_request(profile: String, created: CreatedTransportRequest) -> TransportCreateOutput {
-    let next_step = format!("{} ...", writes::edit_create_in_request(&created.number));
+    // Nothing in this CLI records into a customizing request, so its next
+    // step is to look at it.
+    let next_step = match created.request_type {
+        RequestType::Customizing => suggested_command::transport_show(&created.number),
+        RequestType::Workbench | RequestType::Copies => {
+            format!("{} ...", writes::edit_create_in_request(&created.number))
+        }
+    };
     // A local request is reported, not refused: it already exists, and it can
     // still hold objects. What it cannot do is ever be released, and nothing
     // else in the workflow would say so until the release failed.
-    let warning = match &created.target {
-        TransportTarget::System(_) => None,
-        TransportTarget::Local => Some(format!(
+    let warning = match (&created.target, created.request_type) {
+        (TransportTarget::System(_), _) => None,
+        (TransportTarget::Local, RequestType::Customizing) => Some(
+            "SAP filed this request as local: it has no transport target and can never be released. \
+             A customizing request takes its target from the client's transport settings."
+                .to_owned(),
+        ),
+        (TransportTarget::Local, _) => Some(format!(
             "SAP filed this request as local: it has no transport target and can never be released. \
              It derives the target from the package's transport layer, so {} has a layer that does \
              not route on this system. Use a package whose layer does if this request needs to move.",
@@ -158,7 +235,7 @@ fn map_created_request(profile: String, created: CreatedTransportRequest) -> Tra
         )),
         // Not the same claim: the request was created but never seen, so
         // whether it has a target is unknown rather than known to be absent.
-        TransportTarget::Unknown => Some(format!(
+        (TransportTarget::Unknown, _) => Some(format!(
             "The request was created but did not appear in your modifiable requests, so whether it \
              has a transport target is unknown. Run `{}` to check before putting objects into it.",
             suggested_command::transport_list()
@@ -186,6 +263,16 @@ pub struct TransportObjectOutput {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     workbench_type: Option<String>,
+    /// With `--keys`, the table rows a customizing entry carries.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    keys: Vec<TableKeyOutput>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TableKeyOutput {
+    table: String,
+    /// The key fields as SAP stores them, client first, each at its width.
+    key: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -207,6 +294,12 @@ pub struct TransportShowOutput {
     ok: bool,
     profile: String,
     number: String,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    request_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_client: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -231,15 +324,26 @@ pub async fn transport_show(
     explicit_profile: Option<&str>,
     args: &TransportShowArgs,
 ) -> Result<TransportShowOutput, Reported> {
-    let (profile_name, _profile, client) = connect(explicit_profile).await?;
+    let (profile_name, _profile, mut client) = connect(explicit_profile).await?;
     let detail = show_transport_request(&client, &args.number).await?;
-    Ok(map_request_detail(profile_name, &args.number, detail))
+    let keys = if args.keys {
+        read_table_keys(&mut client, &detail.number).await?
+    } else {
+        Vec::new()
+    };
+    Ok(map_request_detail(
+        profile_name,
+        &args.number,
+        detail,
+        &keys,
+    ))
 }
 
 fn map_request_detail(
     profile: String,
     requested: &str,
     detail: TransportRequestDetail,
+    keys: &[TableKey],
 ) -> TransportShowOutput {
     // SAP resolves a task number to its parent silently, so the number in the
     // answer is not always the number that was asked for. Saying so is the
@@ -256,12 +360,33 @@ fn map_request_detail(
         ok: true,
         profile,
         number: detail.number,
+        request_type: detail.request_type,
+        changed_at: detail.changed_at,
+        source_client: detail.source_client,
         description: detail.description,
         owner: detail.owner,
         status: detail.status_text.or(detail.status),
         target: detail.target,
         total_objects: detail.objects.len(),
-        objects: detail.objects.into_iter().map(map_object).collect(),
+        objects: detail
+            .objects
+            .into_iter()
+            .map(|object| {
+                let mut output = map_object(object);
+                output.keys = keys
+                    .iter()
+                    .filter(|key| {
+                        output.object_type.as_deref() == Some(key.object_type.as_str())
+                            && output.name == key.object_name
+                    })
+                    .map(|key| TableKeyOutput {
+                        table: key.table.clone(),
+                        key: key.key.clone(),
+                    })
+                    .collect();
+                output
+            })
+            .collect(),
         tasks: detail
             .tasks
             .into_iter()
@@ -284,6 +409,7 @@ fn map_object(object: TransportObject) -> TransportObjectOutput {
         object_type: object.object_type,
         name: object.name,
         workbench_type: object.workbench_type,
+        keys: Vec::new(),
     }
 }
 
@@ -309,6 +435,12 @@ fn render_transport_show_readable(result: &TransportShowOutput) -> String {
     );
     let _ = writeln!(
         output,
+        "type: {}   changed: {}",
+        result.request_type.as_deref().unwrap_or("(unknown)"),
+        result.changed_at.as_deref().unwrap_or("(unknown)")
+    );
+    let _ = writeln!(
+        output,
         "owner: {}   status: {}   target: {}",
         result.owner.as_deref().unwrap_or("(unknown)"),
         result.status.as_deref().unwrap_or("(unknown)"),
@@ -323,6 +455,9 @@ fn render_transport_show_readable(result: &TransportShowOutput) -> String {
             object.object_type.as_deref().unwrap_or("?"),
             object.name
         );
+        for key in &object.keys {
+            let _ = writeln!(output, "    {} {}", key.table, key.key);
+        }
     }
     for task in &result.tasks {
         let _ = writeln!(
@@ -344,21 +479,34 @@ pub fn print_transport_list(result: &TransportListOutput, output: OutputFormat) 
     out!("{}", render_transport_list_readable(result));
 }
 
-fn map_request(request: TransportRequest) -> TransportRequestOutput {
+fn map_request(request: FoundRequest) -> TransportRequestOutput {
     TransportRequestOutput {
         number: request.number,
-        description: request.description,
-        owner: request.owner,
+        request_type: request.request_type,
         status: request.status,
+        owner: request.owner,
+        changed_at: request.changed_at,
+        description: request.description,
         target: request.target,
         tasks: request
             .tasks
             .into_iter()
             .map(|task| TransportTaskOutput {
                 number: task.number,
-                description: task.description,
-                owner: task.owner,
+                task_type: task.task_type,
                 status: task.status,
+                owner: task.owner,
+                description: task.description,
+            })
+            .collect(),
+        objects: request
+            .objects
+            .into_iter()
+            .map(|object| FoundObjectOutput {
+                recorded_in: object.recorded_in,
+                program_id: object.program_id,
+                object_type: object.object_type,
+                name: object.name,
             })
             .collect(),
     }
@@ -369,8 +517,13 @@ fn render_transport_list_readable(result: &TransportListOutput) -> String {
     let _ = writeln!(output, "profile: {}", result.profile);
     let _ = writeln!(
         output,
-        "{} {} request(s) for {}",
-        result.total, result.status_filter, result.user
+        "{} request(s){}",
+        result.returned,
+        if result.more {
+            ", more match: raise --limit"
+        } else {
+            ""
+        }
     );
     for request in &result.requests {
         let _ = writeln!(
@@ -379,12 +532,29 @@ fn render_transport_list_readable(result: &TransportListOutput) -> String {
             request.number,
             request.description.as_deref().unwrap_or("(no description)")
         );
+        let _ = writeln!(
+            output,
+            "    {} {} {} {} target: {}",
+            request.request_type,
+            request.status,
+            request.owner,
+            request.changed_at,
+            request.target.as_deref().unwrap_or("(none - local)")
+        );
         for task in &request.tasks {
             let _ = writeln!(
                 output,
-                "    task {} {}",
+                "    task {} {} {}",
                 task.number,
+                task.owner,
                 task.description.as_deref().unwrap_or("")
+            );
+        }
+        for object in &request.objects {
+            let _ = writeln!(
+                output,
+                "    {} {} {} in {}",
+                object.program_id, object.object_type, object.name, object.recorded_in
             );
         }
     }
@@ -397,7 +567,7 @@ mod tests {
 
     use super::*;
     use crate::cli::{Cli, Command, TransportCommand};
-    use fractal::sap::transport::TransportTask;
+    use fractal::sap::transport_search::FoundTask;
 
     fn list_args(cli: Cli) -> TransportListArgs {
         let Command::Transport {
@@ -410,15 +580,16 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_the_profiles_own_modifiable_requests() {
+    fn defaults_to_the_profiles_own_modifiable_requests_of_every_type() {
         let args = list_args(Cli::try_parse_from(["fractal", "transport", "list"]).unwrap());
 
         assert_eq!(args.user, None);
-        assert!(!args.released);
+        assert_eq!(args.status, RequestStatusArg::Modifiable);
+        assert_eq!(args.request_type, None);
     }
 
     #[test]
-    fn parses_an_explicit_user_and_the_released_filter() {
+    fn parses_an_explicit_user_type_and_status() {
         let args = list_args(
             Cli::try_parse_from([
                 "fractal",
@@ -426,103 +597,86 @@ mod tests {
                 "list",
                 "--user",
                 "OTHERDEV",
-                "--released",
+                "--type",
+                "customizing",
+                "--status",
+                "released",
             ])
             .unwrap(),
         );
 
         assert_eq!(args.user.as_deref(), Some("OTHERDEV"));
-        assert!(args.released);
+        assert_eq!(args.request_type, Some(RequestTypeArg::Customizing));
+        assert_eq!(args.status, RequestStatusArg::Released);
     }
 
-    fn sample_request() -> TransportRequest {
-        TransportRequest {
+    #[test]
+    fn find_needs_something_to_find_by() {
+        assert!(Cli::try_parse_from(["fractal", "transport", "find"]).is_err());
+        let cli =
+            Cli::try_parse_from(["fractal", "transport", "find", "--text", "/ui5/RA/*"]).unwrap();
+        let Command::Transport {
+            command: TransportCommand::Find(args),
+        } = cli.command
+        else {
+            panic!("expected transport find command");
+        };
+        assert_eq!(args.status, RequestStatusArg::Any);
+    }
+
+    fn sample_request() -> FoundRequest {
+        FoundRequest {
             number: "AB1K900001".to_owned(),
+            request_type: "workbench".to_owned(),
+            status: "modifiable".to_owned(),
+            owner: "DEVELOPER".to_owned(),
+            changed_at: "2026-12-27 10:15:00".to_owned(),
             description: Some("Sample request".to_owned()),
-            owner: Some("DEVELOPER".to_owned()),
-            status: Some("D".to_owned()),
             target: Some("QA1".to_owned()),
-            tasks: vec![TransportTask {
+            tasks: vec![FoundTask {
                 number: "AB1K900002".to_owned(),
+                task_type: "development".to_owned(),
+                status: "modifiable".to_owned(),
+                owner: "DEVELOPER".to_owned(),
                 description: Some("Sample task".to_owned()),
-                owner: Some("DEVELOPER".to_owned()),
-                status: Some("D".to_owned()),
             }],
+            objects: Vec::new(),
         }
     }
 
     #[test]
     fn maps_requests_and_tasks_into_stable_json() {
-        let output = TransportListOutput {
-            ok: true,
-            profile: "development".to_owned(),
-            user: "DEVELOPER".to_owned(),
-            status_filter: "modifiable".to_owned(),
-            total: 1,
-            requests: vec![map_request(sample_request())],
-        };
+        let output = map_requests("development".to_owned(), vec![sample_request()], false);
 
         let json = serde_json::to_value(&output).unwrap();
-        assert_eq!(json["total"], 1);
-        assert_eq!(json["status_filter"], "modifiable");
+        assert_eq!(json["returned"], 1);
         assert_eq!(json["requests"][0]["number"], "AB1K900001");
-        assert_eq!(json["requests"][0]["tasks"][0]["number"], "AB1K900002");
-    }
-
-    #[test]
-    fn omits_fields_sap_left_empty_rather_than_emitting_null() {
-        let bare = TransportRequest {
-            number: "AB1K900003".to_owned(),
-            description: None,
-            owner: None,
-            status: None,
-            target: None,
-            tasks: Vec::new(),
-        };
-
-        let json = serde_json::to_value(map_request(bare)).unwrap();
-        assert_eq!(json["number"], "AB1K900003");
-        assert!(json.get("description").is_none());
-        assert!(json.get("target").is_none());
-        assert!(json["tasks"].as_array().unwrap().is_empty());
+        assert_eq!(json["requests"][0]["type"], "workbench");
+        assert_eq!(json["requests"][0]["tasks"][0]["type"], "development");
+        assert!(json["requests"][0].get("objects").is_none());
     }
 
     #[test]
     fn readable_output_lists_each_request_with_its_tasks() {
-        let output = TransportListOutput {
-            ok: true,
-            profile: "development".to_owned(),
-            user: "DEVELOPER".to_owned(),
-            status_filter: "modifiable".to_owned(),
-            total: 1,
-            requests: vec![map_request(sample_request())],
-        };
+        let mut local = sample_request();
+        local.number = "AB1K900003".to_owned();
+        local.description = None;
+        local.target = None;
+        let output = map_requests(
+            "development".to_owned(),
+            vec![sample_request(), local],
+            true,
+        );
 
         let readable = render_transport_list_readable(&output);
-        assert!(readable.contains("1 modifiable request(s) for DEVELOPER"));
+        assert!(readable.contains("2 request(s), more match: raise --limit"));
         assert!(readable.contains("- AB1K900001 Sample request"));
-        assert!(readable.contains("    task AB1K900002 Sample task"));
-    }
-
-    #[test]
-    fn a_request_without_a_description_still_renders() {
-        let output = TransportListOutput {
-            ok: true,
-            profile: "development".to_owned(),
-            user: "DEVELOPER".to_owned(),
-            status_filter: "modifiable".to_owned(),
-            total: 1,
-            requests: vec![map_request(TransportRequest {
-                number: "AB1K900003".to_owned(),
-                description: None,
-                owner: None,
-                status: None,
-                target: None,
-                tasks: Vec::new(),
-            })],
-        };
-
-        assert!(render_transport_list_readable(&output).contains("- AB1K900003 (no description)"));
+        assert!(
+            readable.contains("workbench modifiable DEVELOPER 2026-12-27 10:15:00 target: QA1")
+        );
+        assert!(readable.contains("    task AB1K900002 DEVELOPER Sample task"));
+        assert!(readable.contains("- AB1K900003 (no description)"));
+        assert!(readable.contains("target: (none - local)"));
     }
 
     fn created(target: TransportTarget) -> TransportCreateOutput {
@@ -530,6 +684,7 @@ mod tests {
             "development".to_owned(),
             CreatedTransportRequest {
                 number: "AB1K900005".to_owned(),
+                request_type: RequestType::Workbench,
                 description: "Widen the event log key".to_owned(),
                 package: Some("ZDEMO".to_owned()),
                 target,
@@ -566,6 +721,25 @@ mod tests {
     }
 
     #[test]
+    fn a_customizing_request_points_at_itself_not_at_edit_create() {
+        let output = map_created_request(
+            "development".to_owned(),
+            CreatedTransportRequest {
+                number: "AB1K900005".to_owned(),
+                request_type: RequestType::Customizing,
+                description: "Rates".to_owned(),
+                package: None,
+                target: TransportTarget::Local,
+            },
+        );
+
+        assert_eq!(output.next_step, "fractal transport show AB1K900005");
+        let warning = output.warning.unwrap();
+        assert!(warning.contains("client's transport settings"));
+        assert!(!warning.contains("package"));
+    }
+
+    #[test]
     fn a_request_with_a_target_carries_no_warning() {
         let output = created(TransportTarget::System("QA1".to_owned()));
 
@@ -576,6 +750,9 @@ mod tests {
     fn detail(number: &str) -> TransportRequestDetail {
         TransportRequestDetail {
             number: number.to_owned(),
+            request_type: Some("customizing".to_owned()),
+            changed_at: Some("2026-12-27 10:15:00".to_owned()),
+            source_client: Some("100".to_owned()),
             description: Some("Widen the event log key".to_owned()),
             owner: Some("DEVELOPER".to_owned()),
             status: Some("D".to_owned()),
@@ -608,8 +785,12 @@ mod tests {
     fn says_so_when_a_task_number_resolved_to_its_parent() {
         // SAP substitutes the parent silently, so without this the output
         // simply shows a different number than the one that was asked for.
-        let output =
-            map_request_detail("development".to_owned(), "ab1k900002", detail("AB1K900001"));
+        let output = map_request_detail(
+            "development".to_owned(),
+            "ab1k900002",
+            detail("AB1K900001"),
+            &[],
+        );
 
         let note = output.note.clone().unwrap();
         assert!(note.contains("AB1K900002"));
@@ -623,6 +804,7 @@ mod tests {
             "development".to_owned(),
             "  ab1k900001 ",
             detail("AB1K900001"),
+            &[],
         );
 
         assert_eq!(output.note, None);
@@ -636,12 +818,42 @@ mod tests {
             "development".to_owned(),
             "AB1K900001",
             detail("AB1K900001"),
+            &[],
         ));
 
         assert!(readable.contains("AB1K900001 Widen the event log key"));
         assert!(readable.contains("target: QA1"));
         assert!(readable.contains("1 object(s)"));
         assert!(readable.contains("- PROG ZEXAMPLE_REPORT"));
+        assert!(readable.contains("type: customizing   changed: 2026-12-27 10:15:00"));
+    }
+
+    #[test]
+    fn table_keys_sit_under_the_entry_they_belong_to() {
+        let mut request = detail("AB1K900001");
+        request.objects.push(TransportObject {
+            program_id: Some("R3TR".to_owned()),
+            object_type: Some("TABU".to_owned()),
+            name: "ZSAMPLE_T".to_owned(),
+            workbench_type: None,
+        });
+        let keys = [TableKey {
+            recorded_in: "AB1K900002".to_owned(),
+            object_type: "TABU".to_owned(),
+            object_name: "ZSAMPLE_T".to_owned(),
+            table: "ZSAMPLE_T".to_owned(),
+            key: "100A".to_owned(),
+        }];
+
+        let output = map_request_detail("development".to_owned(), "AB1K900001", request, &keys);
+
+        assert!(output.objects[0].keys.is_empty());
+        assert_eq!(output.objects[1].keys[0].key, "100A");
+        let readable = render_transport_show_readable(&output);
+        assert!(
+            readable.contains("- TABU ZSAMPLE_T\n    ZSAMPLE_T 100A"),
+            "{readable}"
+        );
     }
 
     #[test]
@@ -653,6 +865,7 @@ mod tests {
             "development".to_owned(),
             "AB1K900001",
             local,
+            &[],
         ));
 
         assert!(readable.contains("target: (none - local request)"));

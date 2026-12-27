@@ -872,12 +872,47 @@ pub struct ClassRunArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum TransportCommand {
-    /// List change requests owned by a user.
+    /// List the requests a user owns, or holds a task in, newest first.
     List(TransportListArgs),
-    /// Create a workbench change request.
+    /// Find requests by the objects they hold, their text, or their owner.
+    ///
+    /// Searches every owner and every status unless told otherwise:
+    ///
+    ///     fractal transport find --object CLAS:ZCL_SAMPLE
+    ///     fractal transport find --object 'ZSAMPLE*' --status modifiable
+    ///     fractal transport find --text '/ui5/RA/*'
+    ///     fractal transport find --object TABU:ZSAMPLE_CONFIG --type customizing
+    #[command(verbatim_doc_comment)]
+    Find(TransportFindArgs),
+    /// Create a workbench or customizing request.
     Create(TransportCreateArgs),
     /// Show one request: its metadata, its tasks, and the objects it holds.
     Show(TransportShowArgs),
+}
+
+/// A kind of request, as SAP's organizer groups them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RequestTypeArg {
+    Workbench,
+    Customizing,
+    /// Transport of copies.
+    Copies,
+}
+
+/// A kind of request this CLI creates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CreateRequestTypeArg {
+    /// Repository objects. Needs --package.
+    Workbench,
+    /// Client-specific settings and table entries.
+    Customizing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RequestStatusArg {
+    Modifiable,
+    Released,
+    Any,
 }
 
 #[derive(Debug, Args)]
@@ -885,6 +920,9 @@ pub struct TransportShowArgs {
     /// Request number. A task number resolves to its parent request, which is
     /// what SAP returns.
     pub(crate) number: String,
+    /// Also list the table keys each customizing entry carries.
+    #[arg(long)]
+    pub(crate) keys: bool,
 }
 
 #[derive(Debug, Args)]
@@ -892,10 +930,13 @@ pub struct TransportCreateArgs {
     /// Short description SAP stores as the request text.
     #[arg(long)]
     pub(crate) description: String,
-    /// Package whose transport layer decides the target system. Required:
-    /// SAP refuses to create a request without one.
+    /// Package whose transport layer decides the target system. Required for
+    /// a workbench request; a customizing request takes its target from the
+    /// client.
     #[arg(long)]
-    pub(crate) package: String,
+    pub(crate) package: Option<String>,
+    #[arg(long = "type", value_enum, default_value_t = CreateRequestTypeArg::Workbench)]
+    pub(crate) request_type: CreateRequestTypeArg,
 }
 
 #[derive(Debug, Args)]
@@ -903,9 +944,39 @@ pub struct TransportListArgs {
     /// Owner to list requests for. Defaults to the profile's user.
     #[arg(long)]
     pub(crate) user: Option<String>,
-    /// List released requests instead of modifiable ones.
-    #[arg(long, default_value_t = false)]
-    pub(crate) released: bool,
+    /// Only this kind of request. Every kind by default.
+    #[arg(long = "type", value_enum)]
+    pub(crate) request_type: Option<RequestTypeArg>,
+    #[arg(long, value_enum, default_value_t = RequestStatusArg::Modifiable)]
+    pub(crate) status: RequestStatusArg,
+    /// Most requests to return.
+    #[arg(long, default_value_t = 50)]
+    pub(crate) limit: usize,
+}
+
+#[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("filter").required(true).multiple(true).args(["object", "text", "user"])))]
+pub struct TransportFindArgs {
+    /// An object the request holds: TYPE:NAME or a name, `*` as a wildcard. A
+    /// type is a repository type such as CLAS, or the transport's own code
+    /// such as TABU for table entries.
+    #[arg(long)]
+    pub(crate) object: Option<String>,
+    /// Text in the request's description, any case. With `*` it is a pattern
+    /// for the whole description.
+    #[arg(long)]
+    pub(crate) text: Option<String>,
+    /// Owner of the request or of one of its tasks.
+    #[arg(long)]
+    pub(crate) user: Option<String>,
+    /// Only this kind of request.
+    #[arg(long = "type", value_enum)]
+    pub(crate) request_type: Option<RequestTypeArg>,
+    #[arg(long, value_enum, default_value_t = RequestStatusArg::Any)]
+    pub(crate) status: RequestStatusArg,
+    /// Most requests to return.
+    #[arg(long, default_value_t = 50)]
+    pub(crate) limit: usize,
 }
 
 #[derive(Debug, Subcommand)]

@@ -49,7 +49,7 @@ use commands::table::{print_table_data, print_table_metadata, table_data, table_
 use commands::table_write::{print_table_set, table_set};
 use commands::transport::{
     print_transport_create, print_transport_list, print_transport_show, transport_create,
-    transport_list, transport_show,
+    transport_find, transport_list, transport_show,
 };
 use commands::undo::{object_undo, print_object_undo};
 use fractal::journal::entry::RowOperation;
@@ -335,6 +335,16 @@ async fn run(cli: &Cli, output: OutputFormat) -> i32 {
             run_and_print_with_async(
                 || transport_create(cli.profile.as_deref(), args),
                 print_transport_create,
+                output,
+            )
+            .await
+        }
+        Command::Transport {
+            command: TransportCommand::Find(args),
+        } => {
+            run_and_print_with_async(
+                || transport_find(cli.profile.as_deref(), args),
+                print_transport_list,
                 output,
             )
             .await

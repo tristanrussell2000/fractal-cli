@@ -4,6 +4,14 @@
 
 ### Added
 
+- **`transport find` finds requests by object, text or owner**, across every owner and status:
+  `--object TYPE:NAME` or a name or `*` pattern (a method or class include counts as its class;
+  `TABU:ZTABLE` finds table entries), `--text` (a substring, or a pattern with `*`), `--user`,
+  `--type`, `--status`. Each request comes with its tasks and the entries that matched.
+- **`transport create --type customizing` creates a customizing request**, with no `--package`:
+  SAP takes its target from the client's transport settings.
+- **`transport show` gives the request's type, last change and source client**, and with `--keys`
+  the table keys under each customizing entry.
 - **`--raw` on `edit read`, `object source` and `object xml` prints only the source or XML**, ready
   for `> file`. Errors and notes go to stderr, so a failed read leaves the file empty. It takes
   precedence over `--output`. The SHA-256 of a saved `edit read --raw` is the one
@@ -20,6 +28,11 @@
 
 ### Changed
 
+- **`transport list` reads the transport tables and lists every request type**: workbench,
+  customizing and transport of copies, narrowed with `--type`. `--status modifiable|released|any`
+  replaces `--released`, and `--limit` caps the list. Each request carries its type, status, owner,
+  last change and target, and each task its type, owner and status; `status` is a word, not SAP's
+  code. JSON's `total`, `user` and `status_filter` become `returned` and `more`.
 - **The `object` commands take a name or `TYPE:NAME` wherever they took a URI**: `source`, `xml`,
   `info`, `outline`, `definition`, `versions`, `version` and `usages`. `TYPE:NAME` is built from
   the type's ADT path with no request, as `edit`, `atc` and `test` already did. A bare name, or a
@@ -64,6 +77,8 @@
 
 ### Fixed
 
+- **`transport list --released` found nothing.** SAP's organizer answers an empty list for released
+  requests even where the tables hold them; the list now reads the tables.
 - **A lost connection no longer claims that nothing happened.** When a change was sent and SAP's
   answer never arrived, the hint says the change may have been made. It used to say the object was
   not changed, created or deleted.

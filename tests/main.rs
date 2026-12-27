@@ -87,10 +87,12 @@ mod table_data;
 mod table_metadata;
 #[path = "main/transport_create.rs"]
 mod transport_create;
-#[path = "main/transport_list.rs"]
-mod transport_list;
+#[path = "main/transport_search.rs"]
+mod transport_search;
 #[path = "main/transport_show.rs"]
 mod transport_show;
+#[path = "main/transport_tables.rs"]
+mod transport_tables;
 #[path = "main/undo.rs"]
 mod undo;
 #[path = "main/xml.rs"]
