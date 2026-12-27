@@ -12,8 +12,8 @@ use crate::{
 };
 use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::abap_unit::{
-    MethodAlert, RiskLevel, ScopedAlert, TestDuration, UnitAlert, UnitRunRequest, UnitRunSummary,
-    UnitTarget, UnitTargetType, run_unit_tests,
+    MethodAlert, ProgramResult, RiskLevel, ScopedAlert, TestDuration, UnitAlert, UnitRunRequest,
+    UnitRunSummary, UnitTarget, UnitTargetType, run_unit_tests,
 };
 use fractal::sap::object_address::parse_object_spec;
 
@@ -119,6 +119,34 @@ pub struct TotalsOutput {
     skipped: usize,
 }
 
+/// One program's share of the run, with its own verdict.
+#[derive(Debug, Serialize)]
+pub struct ProgramOutput {
+    program: String,
+    green: bool,
+    methods: usize,
+    passed: usize,
+    failed: usize,
+    errors: usize,
+    skipped: usize,
+    passed_by_class: BTreeMap<String, usize>,
+}
+
+impl From<ProgramResult> for ProgramOutput {
+    fn from(result: ProgramResult) -> Self {
+        Self {
+            program: result.name,
+            green: result.green,
+            methods: result.methods,
+            passed: result.passed,
+            failed: result.failed,
+            errors: result.errors,
+            skipped: result.skipped,
+            passed_by_class: result.passed_by_class,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct UnitTestOutput {
     ok: bool,
@@ -134,7 +162,7 @@ pub struct UnitTestOutput {
     untested_targets: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     outside_selection: Vec<String>,
-    passed_by_class: BTreeMap<String, BTreeMap<String, usize>>,
+    programs: Vec<ProgramOutput>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     omitted: BTreeMap<&'static str, usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -237,7 +265,7 @@ fn map_summary(profile: String, targets: Vec<String>, summary: UnitRunSummary) -
         skipped: summary.skipped.into_iter().map(Into::into).collect(),
         untested_targets: summary.untested_targets,
         outside_selection: summary.outside_selection,
-        passed_by_class: summary.passed_by_class,
+        programs: summary.programs.into_iter().map(Into::into).collect(),
         omitted: summary.omitted,
         notes: summary.notes,
     }
@@ -257,6 +285,30 @@ pub fn print_unit_test(result: &UnitTestOutput, output: OutputFormat) {
     out!("{}", render(result));
 }
 
+/// `GREEN ZCL_X: 5 passed`, naming only the counts that are not zero.
+fn program_line(program: &ProgramOutput) -> String {
+    let counts = [
+        (program.passed, "passed"),
+        (program.failed, "failed"),
+        (program.errors, "errors"),
+        (program.skipped, "skipped"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, label)| format!("{count} {label}"))
+    .collect::<Vec<_>>();
+    let counts = if counts.is_empty() {
+        "no test ran".to_owned()
+    } else {
+        counts.join(", ")
+    };
+    format!(
+        "{} {}: {counts}",
+        if program.green { "GREEN" } else { "NOT GREEN" },
+        program.program
+    )
+}
+
 fn render(result: &UnitTestOutput) -> String {
     let mut text = String::new();
     let totals = &result.totals;
@@ -271,6 +323,11 @@ fn render(result: &UnitTestOutput) -> String {
         totals.methods,
         totals.test_classes
     );
+    if result.programs.len() > 1 {
+        for program in &result.programs {
+            let _ = writeln!(text, "  {}", program_line(program));
+        }
+    }
     let line = |text: &mut String, label: &str, alert: &AlertOutput, at: String| {
         let location = alert
             .location
@@ -325,4 +382,32 @@ fn render(result: &UnitTestOutput) -> String {
         let _ = writeln!(text, "note: {note}");
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_line_names_only_the_counts_it_has() {
+        let program = |passed, failed| ProgramOutput {
+            program: "ZCL_SAMPLE".to_owned(),
+            green: failed == 0 && passed > 0,
+            methods: passed + failed,
+            passed,
+            failed,
+            errors: 0,
+            skipped: 0,
+            passed_by_class: BTreeMap::new(),
+        };
+        assert_eq!(program_line(&program(5, 0)), "GREEN ZCL_SAMPLE: 5 passed");
+        assert_eq!(
+            program_line(&program(3, 1)),
+            "NOT GREEN ZCL_SAMPLE: 3 passed, 1 failed"
+        );
+        assert_eq!(
+            program_line(&program(0, 0)),
+            "NOT GREEN ZCL_SAMPLE: no test ran"
+        );
+    }
 }

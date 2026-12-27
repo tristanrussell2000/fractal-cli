@@ -4,6 +4,10 @@
 
 ### Added
 
+- **`test` gives each program its own verdict.** A run over several classes now lists every program
+  under `programs`, with its own `green`, its counts, and its passes per test class; the readable
+  output adds a line per program. Agents looped over classes one run at a time in about 100 calls to
+  get this. `programs` replaces `passed_by_class`.
 - **`--activate` on `edit set`, `edit patch` and `edit set-xml`** activates the object once the
   write lands, as `edit activate` would, journal included, and adds the activation to the answer.
   Agents chained a write to `edit activate` in about 240 calls. If the activation fails, the

@@ -238,6 +238,24 @@ pub struct UnitTotals {
     pub skipped: usize,
 }
 
+/// One program's share of a run: a class, or a program with local test
+/// classes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProgramResult {
+    pub name: String,
+    /// As the run's verdict, for this program alone: something passed,
+    /// nothing failed, errored or was skipped, and no blocking alert hit the
+    /// program or its test classes.
+    pub green: bool,
+    pub methods: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub errors: usize,
+    pub skipped: usize,
+    /// Test class → methods passed.
+    pub passed_by_class: BTreeMap<String, usize>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnitRunSummary {
     pub green: bool,
@@ -254,8 +272,8 @@ pub struct UnitRunSummary {
     /// Test classes or methods a selection run ran but did not ask for: SAP
     /// did not apply the selection.
     pub outside_selection: Vec<String>,
-    /// program → test class → methods passed.
-    pub passed_by_class: BTreeMap<String, BTreeMap<String, usize>>,
+    /// Each program that ran, with its own verdict, in the order SAP ran them.
+    pub programs: Vec<ProgramResult>,
     /// How many entries each list lost to [`LIST_CAP`].
     pub omitted: BTreeMap<&'static str, usize>,
     pub notes: Vec<String>,
@@ -747,6 +765,12 @@ pub fn summarize(xml: &str, targets: &[UnitTarget]) -> Result<UnitRunSummary, Un
     }
     summary.totals.programs = programs.len();
     for program in &programs {
+        let before = summary.totals.clone();
+        let mut result = ProgramResult {
+            name: program.name.clone(),
+            ..ProgramResult::default()
+        };
+        let mut blocked = program.alerts.iter().any(UnitAlert::is_blocking);
         for alert in &program.alerts {
             summary.other_alerts.push(ScopedAlert {
                 level: "program",
@@ -759,6 +783,11 @@ pub fn summarize(xml: &str, targets: &[UnitTarget]) -> Result<UnitRunSummary, Un
         for class in &program.classes {
             summary.totals.test_classes += 1;
             let wide = class_wide(class);
+            blocked |= class
+                .alerts
+                .iter()
+                .chain(&wide)
+                .any(UnitAlert::is_blocking);
             for alert in &class.alerts {
                 let repeated = wide.iter().any(|other| other.same_message(alert));
                 summary.other_alerts.push(ScopedAlert {
@@ -808,10 +837,8 @@ pub fn summarize(xml: &str, targets: &[UnitTarget]) -> Result<UnitRunSummary, Un
                     summary.skipped.push(at(skip));
                 } else {
                     summary.totals.passed += 1;
-                    *summary
+                    *result
                         .passed_by_class
-                        .entry(program.name.clone())
-                        .or_default()
                         .entry(class.name.clone())
                         .or_default() += 1;
                     for warning in own {
@@ -820,6 +847,15 @@ pub fn summarize(xml: &str, targets: &[UnitTarget]) -> Result<UnitRunSummary, Un
                 }
             }
         }
+        let totals = &summary.totals;
+        result.methods = totals.methods - before.methods;
+        result.passed = totals.passed - before.passed;
+        result.failed = totals.failed - before.failed;
+        result.errors = totals.errors - before.errors;
+        result.skipped = totals.skipped - before.skipped;
+        result.green =
+            result.passed > 0 && result.failed + result.errors + result.skipped == 0 && !blocked;
+        summary.programs.push(result);
     }
 
     check_targets(&mut summary, &programs, targets);
@@ -1012,7 +1048,39 @@ mod tests {
         let summary = summarize(PASSING, &[class_target(None, &[])]).unwrap();
         assert!(summary.green);
         assert_eq!(summary.totals.passed, 2);
-        assert_eq!(summary.passed_by_class["ZSAMPLE_AU"]["LTC_ADD"], 2);
+        assert_eq!(summary.programs.len(), 1);
+        assert!(summary.programs[0].green);
+        assert_eq!(summary.programs[0].passed_by_class["LTC_ADD"], 2);
+    }
+
+    #[test]
+    fn each_program_has_its_own_verdict() {
+        const TWO: &str = r#"<aunit:runResult xmlns:aunit="http://www.sap.com/adt/aunit" xmlns:adtcore="http://www.sap.com/adt/core"><program adtcore:name="ZSAMPLE_A"><testClasses><testClass adtcore:name="LTC_A"><testMethods><testMethod adtcore:name="PASSES"/></testMethods></testClass></testClasses></program><program adtcore:name="ZSAMPLE_B"><testClasses><testClass adtcore:name="LTC_B"><alerts><alert kind="warning" severity="critical"><title>Setup failed</title></alert></alerts><testMethods><testMethod adtcore:name="PASSES"/></testMethods></testClass></testClasses></program><program adtcore:name="ZSAMPLE_C"><testClasses><testClass adtcore:name="LTC_C"><testMethods><testMethod adtcore:name="FAILS"><alerts><alert kind="failedAssertion" severity="critical"><title>No</title></alert></alerts></testMethod><testMethod adtcore:name="PASSES"/></testMethods></testClass></testClasses></program></aunit:runResult>"#;
+
+        let summary = summarize(TWO, &[]).unwrap();
+
+        assert!(!summary.green);
+        let verdicts: Vec<(&str, bool, usize, usize)> = summary
+            .programs
+            .iter()
+            .map(|program| {
+                (
+                    program.name.as_str(),
+                    program.green,
+                    program.passed,
+                    program.failed,
+                )
+            })
+            .collect();
+        assert_eq!(
+            verdicts,
+            [
+                ("ZSAMPLE_A", true, 1, 0),
+                ("ZSAMPLE_B", false, 1, 0),
+                ("ZSAMPLE_C", false, 1, 1),
+            ],
+            "a blocking class alert keeps B from green although its method passed"
+        );
     }
 
     #[test]
