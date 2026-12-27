@@ -4,6 +4,10 @@
 
 ### Added
 
+- **`fractal guide` prints every command on one page**, about 11 KB against 81 KB for the whole
+  help tree: each command with its arguments and flags, and a short block of the conventions they
+  share. It is generated from the installed CLI, so it always matches it. Agents read about 1.2 MB of
+  help in the usage review, often looping over every command; the top-level help now points here.
 - **`role find`, `role show` and `user show` read roles and users**, which agents queried from
   `AGR_*` and `USR02` by hand about 130 times. `role find --object OBJ --field FIELD=VALUE` lists
   the roles whose authorization allows every value in the same authorization, as an authorization

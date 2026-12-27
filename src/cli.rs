@@ -7,7 +7,8 @@ use crate::output::OutputFormat;
 #[command(
     name = "fractal",
     version,
-    about = "Explore and edit SAP S/4HANA development systems"
+    about = "Explore and edit SAP S/4HANA development systems",
+    after_help = "Agents: `fractal guide` prints every command on one page."
 )]
 pub struct Cli {
     /// Select the SAP profile for this command.
@@ -24,6 +25,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Every command on one page, with the conventions they share.
+    Guide,
     /// Manage saved SAP profiles and credentials.
     Auth {
         #[command(subcommand)]
@@ -1486,6 +1489,7 @@ pub struct SearchArgs {
 pub struct SourceArgs {
     /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name. A
     /// class include's own URI (`…/includes/<name>`) is also accepted.
+    #[arg(value_name = "OBJECT")]
     pub(crate) uri: String,
     /// Which of a class's source streams to read. Classes only; defaults to
     /// the global class.
@@ -1515,6 +1519,7 @@ pub struct SourceArgs {
 #[derive(Debug, Args)]
 pub struct VersionsArgs {
     /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name.
+    #[arg(value_name = "OBJECT")]
     pub(crate) uri: String,
     /// Which of a class's source streams; each has its own history.
     /// Defaults to the global class.
@@ -1525,6 +1530,7 @@ pub struct VersionsArgs {
 #[derive(Debug, Args)]
 pub struct VersionArgs {
     /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name.
+    #[arg(value_name = "OBJECT")]
     pub(crate) uri: String,
     /// A version number from `object versions`, or `active` or `inactive`.
     pub(crate) version: String,
@@ -1540,6 +1546,7 @@ pub struct VersionArgs {
 #[derive(Debug, Args)]
 pub struct OutlineArgs {
     /// The class or interface: its ADT URI, TYPE:NAME, or its name.
+    #[arg(value_name = "OBJECT")]
     pub(crate) uri: String,
     /// Stored version to outline.
     #[arg(long, value_enum, default_value = "active")]
@@ -1550,6 +1557,7 @@ pub struct OutlineArgs {
 pub struct DefinitionArgs {
     /// The object whose source holds the name: its ADT URI, TYPE:NAME, or
     /// its name.
+    #[arg(value_name = "OBJECT")]
     pub(crate) uri: String,
     /// Line the name is on, counted from 1.
     #[arg(long)]
@@ -1581,6 +1589,7 @@ pub struct DefinitionArgs {
 #[derive(Debug, Args)]
 pub struct XmlArgs {
     /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name.
+    #[arg(value_name = "OBJECT")]
     pub(crate) uri: String,
     /// Stored version to read. Pass `inactive` when reading a document in order
     /// to edit it: that is the version `edit set-xml` compares its
@@ -1602,6 +1611,7 @@ pub struct XmlArgs {
 #[derive(Debug, Args)]
 pub struct UsagesArgs {
     /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name.
+    #[arg(value_name = "OBJECT")]
     pub(crate) uri: String,
     /// Only include direct usage hits; omit hierarchy/context rows (containing
     /// object, method, package) that SAP also reports.
@@ -1612,6 +1622,7 @@ pub struct UsagesArgs {
 #[derive(Debug, Args)]
 pub struct UriArgs {
     /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name.
+    #[arg(value_name = "OBJECT")]
     pub(crate) uri: String,
 }
 

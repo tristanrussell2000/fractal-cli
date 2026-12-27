@@ -173,6 +173,7 @@ rejected login names the variable.
 ## Commands
 
 ```text
+fractal guide      every command on one page
 fractal auth       login | set | password | list | remove
 fractal system     list | test
 fractal package    tree | items | create
