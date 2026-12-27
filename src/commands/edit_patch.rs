@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use super::{
     dry_run::{ToWrite, announce},
+    edit_activate::{ActivationOutput, Written, activate_written, render_activation_readable},
     edit_lock_warning::still_locked_warning,
     edit_object_identity::EditObjectIdentityOutput,
 };
@@ -49,6 +50,9 @@ pub struct EditSourcePatchOutput {
     /// Present when the change landed but its lock could not be released.
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
+    /// With `--activate`: the activation that followed the write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activation: Option<ActivationOutput>,
 }
 
 pub async fn edit_source_patch(
@@ -74,7 +78,20 @@ pub async fn edit_source_patch(
     }
 
     let result = patch_adt_source_atomically(&mut client, &profile.edit_policy(), &request).await?;
-    Ok(map_applied_patch(profile_name, result))
+    let mut output = map_applied_patch(profile_name, result);
+    if args.activate {
+        let written = Written {
+            object_type: &args.object_type,
+            name: &args.name,
+            transport: &args.transport,
+            stored_sha256: output.stored_sha256.as_deref().unwrap_or_default(),
+        };
+        let activation = activate_written(&mut client, &output.profile, &profile, written).await?;
+        output.status.clone_from(&activation.status);
+        output.activated = true;
+        output.activation = Some(activation);
+    }
+    Ok(output)
 }
 
 pub fn print_edit_source_patch(result: &EditSourcePatchOutput, output: OutputFormat) {
@@ -107,6 +124,7 @@ fn map_patch_preview(profile: String, preview: AdtSourcePatchPreview) -> EditSou
         sap_changed_submitted_source: None,
         // A dry run never locks, so there is no lock to leave behind.
         warning: None,
+        activation: None,
     }
 }
 
@@ -130,6 +148,7 @@ fn map_applied_patch(profile: String, result: AdtSourcePatchWriteResult) -> Edit
         stored_sha256: Some(result.stored.sha256),
         sap_changed_submitted_source: Some(sap_changed_submitted_source),
         warning: still_locked_warning(result.still_locked),
+        activation: None,
     }
 }
 
@@ -151,6 +170,8 @@ fn render_edit_source_patch_readable(result: &EditSourcePatchOutput) -> String {
             output,
             "status: dry run; no lock acquired and no source written"
         );
+    } else if result.activated {
+        let _ = writeln!(output, "status: stored, then activated");
     } else {
         let _ = writeln!(output, "status: stored as inactive source; not activated");
     }
@@ -179,6 +200,9 @@ fn render_edit_source_patch_readable(result: &EditSourcePatchOutput) -> String {
     }
     if let Some(warning) = &result.warning {
         let _ = writeln!(output, "warning: {warning}");
+    }
+    if let Some(activation) = &result.activation {
+        let _ = write!(output, "\n{}", render_activation_readable(activation));
     }
     output
 }
@@ -260,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn patch_help_explicitly_says_that_saving_does_not_activate() {
+    fn patch_help_says_saving_leaves_it_inactive_unless_told_to_activate() {
         let mut command = Cli::command();
         let edit = command
             .find_subcommand_mut("edit")
@@ -270,7 +294,7 @@ mod tests {
             .expect("patch subcommand exists");
         let help = patch.render_long_help().to_string();
 
-        assert!(help.contains("Does not activate"));
+        assert!(help.contains("save it inactive; `--activate` activates it too"));
     }
 
     #[test]

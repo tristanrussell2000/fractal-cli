@@ -14,7 +14,7 @@ Fractal works on SAP systems over ADT. One line per command below; `fractal <com
 - Output: JSON when not on a terminal, readable text on one; `--output json|readable` overrides.
   Every JSON answer has `ok`. A failure adds `code`, `hint`, and often `suggested_command`, the command to run next.
 - Objects: name one by ADT path, by TYPE:NAME such as CLAS:ZCL_SAMPLE, or by name alone.
-- Writes stay inactive until `fractal edit activate`; `edit check` tests them first. Many writes take `--dry-run`.
+- Writes stay inactive until `fractal edit activate`, or `--activate` on the write; `edit check` tests them first. Many writes take `--dry-run`.
 - `--raw` on source, XML, query and table reads prints just the content, ready for `> file`.
 - `fractal journal` records what an activation or delete replaced, and `fractal undo` puts it back.
 - `fractal guard install` makes an agent harness ask before writes and refuse deletes.

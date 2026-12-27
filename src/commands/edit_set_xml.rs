@@ -3,8 +3,11 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use super::{
-    connect, edit_lock_warning::still_locked_warning,
-    edit_object_identity::EditObjectIdentityOutput, edit_set::resolve_replacement_source,
+    connect,
+    edit_activate::{ActivationOutput, Written, activate_written, render_activation_readable},
+    edit_lock_warning::still_locked_warning,
+    edit_object_identity::EditObjectIdentityOutput,
+    edit_set::resolve_replacement_source,
     staged_edit_policy,
 };
 use crate::{
@@ -34,6 +37,9 @@ pub struct EditXmlSetOutput {
     stored_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
+    /// With `--activate`: the activation that followed the write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activation: Option<ActivationOutput>,
 }
 
 /// # Errors
@@ -85,7 +91,7 @@ pub async fn edit_xml_set(
     .collect::<Vec<_>>();
     let warning = (!warning.is_empty()).then(|| warning.join(" "));
 
-    Ok(EditXmlSetOutput {
+    let mut output = EditXmlSetOutput {
         ok: true,
         profile: profile_name,
         status: if result.changed {
@@ -99,7 +105,20 @@ pub async fn edit_xml_set(
         stored_bytes: result.stored_xml.len(),
         stored_sha256: source_sha256(&result.stored_xml),
         warning,
-    })
+        activation: None,
+    };
+    if args.activate {
+        let written = Written {
+            object_type: &args.object_type,
+            name: &args.name,
+            transport: &args.transport,
+            stored_sha256: &output.stored_sha256,
+        };
+        let activation = activate_written(&mut client, &output.profile, &profile, written).await?;
+        output.status.clone_from(&activation.status);
+        output.activation = Some(activation);
+    }
+    Ok(output)
 }
 
 pub fn print_edit_xml_set(result: &EditXmlSetOutput, output: OutputFormat) {
@@ -117,11 +136,18 @@ pub fn print_edit_xml_set(result: &EditXmlSetOutput, output: OutputFormat) {
     if let Some(transport) = &result.transport {
         let _ = writeln!(readable, "transport: {transport}");
     }
-    let _ = writeln!(readable, "status: {}", result.status);
+    if result.activation.is_some() {
+        let _ = writeln!(readable, "status: written, then activated");
+    } else {
+        let _ = writeln!(readable, "status: {}", result.status);
+    }
     let _ = writeln!(readable, "stored bytes: {}", result.stored_bytes);
     let _ = writeln!(readable, "stored sha256: {}", result.stored_sha256);
     if let Some(warning) = &result.warning {
         let _ = writeln!(readable, "warning: {warning}");
+    }
+    if let Some(activation) = &result.activation {
+        let _ = write!(readable, "\n{}", render_activation_readable(activation));
     }
     out!("{readable}");
 }

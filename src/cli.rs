@@ -1051,9 +1051,9 @@ pub enum EditCommand {
     /// anything, that is the active source, because SAP falls back. Pass
     /// `--version active` to read what is running instead.
     Read(EditSourceReadArgs),
-    /// Replace one exact fragment and save inactive source. Does not activate.
+    /// Replace one exact fragment and save it inactive; `--activate` activates it too.
     Patch(EditSourcePatchArgs),
-    /// Replace complete source and save it inactive. Does not activate.
+    /// Replace complete source and save it inactive; `--activate` activates it too.
     Set(EditSourceSetArgs),
     /// Replace the complete XML of an object that has no source: DTEL, DOMA,
     /// TTYP, MSAG or SRVB. Read it first with `object xml`. For a message
@@ -1301,6 +1301,10 @@ pub struct EditSourcePatchArgs {
     /// Validate and preview the change without locking or writing the object.
     #[arg(long)]
     pub(crate) dry_run: bool,
+    /// Activate the object once the write lands, as `edit activate` would. If
+    /// activation fails, the write stays saved inactive.
+    #[arg(long, conflicts_with = "dry_run")]
+    pub(crate) activate: bool,
     /// Patch another user's unactivated edit anyway.
     ///
     /// The patch lands on their staged version and makes it yours, so your
@@ -1335,6 +1339,10 @@ pub struct EditSourceSetArgs {
     /// Validate and preview the complete replacement without locking or writing.
     #[arg(long)]
     pub(crate) dry_run: bool,
+    /// Activate the object once the write lands, as `edit activate` would. If
+    /// activation fails, the write stays saved inactive.
+    #[arg(long, conflicts_with = "dry_run")]
+    pub(crate) activate: bool,
     /// Replace another user's unactivated edit anyway.
     ///
     /// A whole-source write replaces the inactive version outright, so it
@@ -1358,6 +1366,10 @@ pub struct EditXmlSetArgs {
     /// Parent CTS change request to associate with the write.
     #[arg(long)]
     pub(crate) transport: Option<String>,
+    /// Activate the object once the write lands, as `edit activate` would. If
+    /// activation fails, the write stays saved inactive.
+    #[arg(long)]
+    pub(crate) activate: bool,
     /// Refuse the write unless the stored document still has this SHA-256.
     ///
     /// Take it from `fractal object xml`, which reports the hash of what it

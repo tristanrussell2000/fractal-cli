@@ -256,9 +256,10 @@ the `error [code]` line comes last.
 ### Editing safety
 
 The `edit` commands only touch objects in your profile's customer namespaces (`Z*` and `Y*`
-by default). `edit patch` and `edit set` save inactive source and never activate.
-Activation is a separate, explicit `edit activate` step that syntax-checks first and
-verifies the result. It works for metadata objects too (`DTEL`, `DOMA`, `TTYP`, `MSAG`,
+by default). `edit patch`, `edit set` and `edit set-xml` save the object inactive. Activation
+is `edit activate`, or `--activate` on the write itself, and either way it syntax-checks first and
+verifies the result. If a write's activation fails, the write stays saved inactive and the error
+says so. It works for metadata objects too (`DTEL`, `DOMA`, `TTYP`, `MSAG`,
 `SRVB`), where there is no source to check and success is proved by reading the document
 back as active. `fractal delete` refuses when other objects still reference the target
 unless `--force` is given, and when another user has unactivated work on it unless

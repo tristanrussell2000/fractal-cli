@@ -9,8 +9,10 @@ use crate::{
     output::{OutputFormat, print_json},
     reported::Reported,
 };
+use fractal::config::Profile;
 use fractal::journal::recorder::Journal;
 use fractal::reportable_error::{Report, ReportableError};
+use fractal::sap::client::SapClient;
 use fractal::sap::group_activation::{
     GroupActivationRequest, GroupActivationResult, GroupOutcome, activate_adt_sources_together,
 };
@@ -28,6 +30,7 @@ use fractal::sap::{
     source_check::AdtSourceCheckMessage,
 };
 use fractal::source_change::source_sha256;
+use fractal::suggested_command::writes;
 
 #[derive(Debug, Serialize)]
 pub struct EditActivationDiagnosticOutput {
@@ -53,12 +56,20 @@ pub struct EditActivationDiagnosticOutput {
 /// `precheck_errors: 0` and conclude a check passed when none was possible.
 // The flags are the JSON contract, as with the other edit outputs: each answers
 // a question a caller must be able to ask without parsing prose.
-#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Serialize)]
 pub struct EditActivationOutput {
     ok: bool,
     profile: String,
-    status: String,
+    #[serde(flatten)]
+    activation: ActivationOutput,
+}
+
+/// One activation, of either object family: what `edit activate` reports, and
+/// what a write with `--activate` adds.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Serialize)]
+pub struct ActivationOutput {
+    pub(super) status: String,
     activated: bool,
     verified: bool,
     #[serde(flatten)]
@@ -135,37 +146,128 @@ pub async fn edit_object_activate(
     args: &EditActivateArgs,
 ) -> Result<EditActivationOutput, Reported> {
     let (object_type, name) = single_object(args)?;
-    let object_type = AdtObjectFamily::parse(&object_type)?;
+    AdtObjectFamily::parse(&object_type)?;
     let (profile_name, profile, mut client) = connect(explicit_profile).await?;
-    let policy = profile.edit_policy();
+    let activation = activate_one(
+        &mut client,
+        &profile_name,
+        &profile,
+        &object_type,
+        name,
+        args.transport.clone(),
+        args.no_journal,
+    )
+    .await?;
+    Ok(EditActivationOutput {
+        ok: true,
+        profile: profile_name,
+        activation,
+    })
+}
 
-    let journal = if args.no_journal {
+/// Activates what a write just stored, for its `--activate`. A failure keeps
+/// the write, so the error says it is saved inactive and how to activate it.
+pub(super) async fn activate_written(
+    client: &mut SapClient,
+    profile_name: &str,
+    profile: &Profile,
+    written: Written<'_>,
+) -> Result<ActivationOutput, Reported> {
+    activate_one(
+        client,
+        profile_name,
+        profile,
+        written.object_type,
+        written.name.to_owned(),
+        written.transport.clone(),
+        false,
+    )
+    .await
+    .map_err(|cause| {
+        SavedInactive {
+            object_type: written.object_type.to_ascii_uppercase(),
+            name: written.name.to_ascii_uppercase(),
+            stored_sha256: written.stored_sha256.to_owned(),
+            cause,
+        }
+        .into()
+    })
+}
+
+/// The object a write stored, as `--activate` needs it.
+pub(super) struct Written<'a> {
+    pub(super) object_type: &'a str,
+    pub(super) name: &'a str,
+    pub(super) transport: &'a Option<String>,
+    pub(super) stored_sha256: &'a str,
+}
+
+async fn activate_one(
+    client: &mut SapClient,
+    profile_name: &str,
+    profile: &Profile,
+    object_type: &str,
+    name: String,
+    transport: Option<String>,
+    no_journal: bool,
+) -> Result<ActivationOutput, Reported> {
+    let policy = profile.edit_policy();
+    let journal = if no_journal {
         None
     } else {
-        Some(Journal::open(&profile_name, &profile)?)
+        Some(Journal::open(profile_name, profile)?)
     };
-
-    match object_type {
+    match AdtObjectFamily::parse(object_type)? {
         AdtObjectFamily::Source(object_type) => {
             let request = AdtSourceActivationRequest {
                 object_type,
-                name: name.clone(),
-                transport: args.transport.clone(),
+                name,
+                transport,
             };
-            let result =
-                activate_adt_source(&mut client, &policy, &request, journal.as_ref()).await?;
-            Ok(map_source_activation_result(profile_name, result))
+            let result = activate_adt_source(client, &policy, &request, journal.as_ref()).await?;
+            Ok(map_source_activation_result(result))
         }
         AdtObjectFamily::Metadata(object_type) => {
             let request = MetadataObjectActivationRequest {
                 object_type,
                 name,
-                transport: args.transport.clone(),
+                transport,
             };
             let result =
-                activate_metadata_object(&mut client, &policy, &request, journal.as_ref()).await?;
-            Ok(map_metadata_activation_result(profile_name, result))
+                activate_metadata_object(client, &policy, &request, journal.as_ref()).await?;
+            Ok(map_metadata_activation_result(result))
         }
+    }
+}
+
+/// A write with `--activate` landed and its activation did not.
+#[derive(Debug, thiserror::Error)]
+#[error("{object_type} {name} was saved, but not activated: {}", cause.message())]
+pub(super) struct SavedInactive {
+    object_type: String,
+    name: String,
+    stored_sha256: String,
+    cause: Reported,
+}
+
+impl ReportableError for SavedInactive {
+    fn report(&self) -> Report {
+        let lead = format!(
+            "The write is saved inactive (stored SHA-256 {}): build the fix on it rather than repeating the write, then activate.",
+            self.stored_sha256
+        );
+        let report = Report {
+            code: self.cause.code(),
+            status: self.cause.status(),
+            hint: self.cause.hint(),
+            suggested_command: None,
+        }
+        .led_by(&lead);
+        report.with_command(
+            self.cause
+                .suggested_command()
+                .unwrap_or_else(|| writes::edit_activate(&self.object_type, &self.name)),
+        )
     }
 }
 
@@ -369,18 +471,17 @@ pub fn print_edit_object_activate(result: &EditActivationOutput, output: OutputF
         print_json(result);
         return;
     }
-    out!("{}", render_activation_readable(result));
+    out!(
+        "profile: {}\n{}",
+        result.profile,
+        render_activation_readable(&result.activation)
+    );
 }
 
-fn map_source_activation_result(
-    profile: String,
-    result: AdtSourceActivationResult,
-) -> EditActivationOutput {
+fn map_source_activation_result(result: AdtSourceActivationResult) -> ActivationOutput {
     let whole = (result.identity.object_type != EditableAdtObjectType::Class)
         .then_some((result.inactive, result.active));
-    EditActivationOutput {
-        ok: true,
-        profile,
+    ActivationOutput {
         status: "activated_verified".to_owned(),
         activated: true,
         verified: true,
@@ -429,13 +530,8 @@ fn map_source_activation_result(
     }
 }
 
-fn map_metadata_activation_result(
-    profile: String,
-    result: MetadataObjectActivationResult,
-) -> EditActivationOutput {
-    EditActivationOutput {
-        ok: true,
-        profile,
+fn map_metadata_activation_result(result: MetadataObjectActivationResult) -> ActivationOutput {
+    ActivationOutput {
         status: "activated_verified".to_owned(),
         activated: true,
         verified: true,
@@ -482,7 +578,7 @@ fn map_activation_message(message: AdtActivationMessage) -> EditActivationDiagno
     }
 }
 
-fn render_activation_readable(result: &EditActivationOutput) -> String {
+pub(super) fn render_activation_readable(result: &ActivationOutput) -> String {
     let mut output = String::new();
     if let Some(entry) = &result.journal_entry_incomplete {
         let _ = writeln!(
@@ -490,7 +586,6 @@ fn render_activation_readable(result: &EditActivationOutput) -> String {
             "warning: the object is activated, but journal entry {entry} could not be completed"
         );
     }
-    let _ = writeln!(output, "profile: {}", result.profile);
     let _ = writeln!(
         output,
         "object: {} {}",
@@ -714,11 +809,87 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_activation_after_a_write_keeps_its_code_and_says_the_write_is_saved() {
+        let error = SavedInactive {
+            object_type: "CLAS".to_owned(),
+            name: "ZCL_SAMPLE".to_owned(),
+            stored_sha256: "abc123".to_owned(),
+            cause: GroupTypeError("DTEL:ZSAMPLE".to_owned()).into(),
+        };
+        let reported = Reported::from(error);
+
+        assert_eq!(reported.code(), "edit_activation_group_type_unsupported");
+        assert!(
+            reported
+                .message()
+                .starts_with("CLAS ZCL_SAMPLE was saved, but not activated:")
+        );
+        let hint = reported.hint().unwrap();
+        assert!(
+            hint.starts_with("The write is saved inactive (stored SHA-256 abc123)"),
+            "{hint}"
+        );
+        assert!(
+            hint.contains("Activate it on its own"),
+            "the cause's hint is kept: {hint}"
+        );
+        assert_eq!(
+            reported.suggested_command().as_deref(),
+            Some("fractal edit activate --type CLAS --name ZCL_SAMPLE")
+        );
+    }
+
+    #[test]
+    fn a_dry_run_cannot_also_activate() {
+        for argv in [
+            [
+                "edit",
+                "patch",
+                "--type",
+                "PROG",
+                "--name",
+                "ZSAMPLE",
+                "--find",
+                "a",
+                "--replace",
+                "b",
+            ]
+            .as_slice(),
+            [
+                "edit",
+                "set",
+                "--type",
+                "PROG",
+                "--name",
+                "ZSAMPLE",
+                "--source-file",
+                "x.abap",
+            ]
+            .as_slice(),
+        ] {
+            let mut full = vec!["fractal"];
+            full.extend_from_slice(argv);
+            assert!(Cli::try_parse_from(full.iter().chain(&["--activate"])).is_ok());
+            assert!(
+                Cli::try_parse_from(full.iter().chain(&["--activate", "--dry-run"])).is_err(),
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
     fn maps_and_renders_verified_activation() {
-        let output = map_source_activation_result(
-            "development".to_owned(),
-            AdtSourceActivationResult {
-                journal_entry_incomplete: None,
+        let output = map_source_activation_result(AdtSourceActivationResult {
+            journal_entry_incomplete: None,
+            identity: EditableAdtSourceIdentity {
+                object_type: EditableAdtObjectType::Class,
+                name: "ZCL_SAMPLE".to_owned(),
+                object_uri: "/sap/bc/adt/oo/classes/zcl_sample".to_owned(),
+                source_uri: "/sap/bc/adt/oo/classes/zcl_sample/source/main".to_owned(),
+                include: Some(fractal::sap::class_include::ClassInclude::Main),
+            },
+            transport: Some("AB1K900575".to_owned()),
+            precheck: AdtSourceCheckResult {
                 identity: EditableAdtSourceIdentity {
                     object_type: EditableAdtObjectType::Class,
                     name: "ZCL_SAMPLE".to_owned(),
@@ -726,61 +897,51 @@ mod tests {
                     source_uri: "/sap/bc/adt/oo/classes/zcl_sample/source/main".to_owned(),
                     include: Some(fractal::sap::class_include::ClassInclude::Main),
                 },
-                transport: Some("AB1K900575".to_owned()),
-                precheck: AdtSourceCheckResult {
-                    identity: EditableAdtSourceIdentity {
-                        object_type: EditableAdtObjectType::Class,
-                        name: "ZCL_SAMPLE".to_owned(),
-                        object_uri: "/sap/bc/adt/oo/classes/zcl_sample".to_owned(),
-                        source_uri: "/sap/bc/adt/oo/classes/zcl_sample/source/main".to_owned(),
-                        include: Some(fractal::sap::class_include::ClassInclude::Main),
-                    },
-                    requested_version: AdtVersion::Inactive,
-                    check_executed: true,
-                    inactive_version_exists: Some(true),
-                    clean: true,
-                    errors: 0,
-                    warnings: 1,
-                    infos: 0,
-                    messages: vec![AdtSourceCheckMessage {
-                        severity: AdtMessageSeverity::Warning,
-                        text: "Obsolete statement".to_owned(),
-                        uri: None,
-                        include: None,
-                        line: Some(8),
-                        column: None,
-                    }],
-                },
-                inactive: AdtSourceSnapshot::from_parts(
-                    "CLASS zcl_sample DEFINITION.\nENDCLASS.\n".to_owned(),
-                    "same".to_owned(),
-                    100,
-                ),
-                active: AdtSourceSnapshot::from_parts(
-                    "CLASS zcl_sample DEFINITION.\nENDCLASS.\n".to_owned(),
-                    "same".to_owned(),
-                    100,
-                ),
-                sap_reported_activation_executed: Some(true),
-                activation_response_parsed: true,
-                activation_messages: vec![AdtActivationMessage {
-                    severity: AdtMessageSeverity::Info,
-                    text: "Activation completed".to_owned(),
-                    line: None,
-                    object_description: Some("Class ZCL_SAMPLE".to_owned()),
-                    href: None,
+                requested_version: AdtVersion::Inactive,
+                check_executed: true,
+                inactive_version_exists: Some(true),
+                clean: true,
+                errors: 0,
+                warnings: 1,
+                infos: 0,
+                messages: vec![AdtSourceCheckMessage {
+                    severity: AdtMessageSeverity::Warning,
+                    text: "Obsolete statement".to_owned(),
+                    uri: None,
+                    include: None,
+                    line: Some(8),
+                    column: None,
                 }],
-                published: vec![fractal::sap::source_activation::PublishedInclude {
-                    include: fractal::sap::class_include::ClassInclude::Implementations,
-                    inactive: AdtSourceSnapshot::from_parts("x".to_owned(), "e1a8".to_owned(), 1),
-                    active: AdtSourceSnapshot::from_parts("x".to_owned(), "e1a8".to_owned(), 1),
-                }],
-                staged_by_others: Some(vec![fractal::sap::staged_work::StagedInclude {
-                    include: fractal::sap::class_include::ClassInclude::Main,
-                    author: Some("COLLEAGUE".to_owned()),
-                }]),
             },
-        );
+            inactive: AdtSourceSnapshot::from_parts(
+                "CLASS zcl_sample DEFINITION.\nENDCLASS.\n".to_owned(),
+                "same".to_owned(),
+                100,
+            ),
+            active: AdtSourceSnapshot::from_parts(
+                "CLASS zcl_sample DEFINITION.\nENDCLASS.\n".to_owned(),
+                "same".to_owned(),
+                100,
+            ),
+            sap_reported_activation_executed: Some(true),
+            activation_response_parsed: true,
+            activation_messages: vec![AdtActivationMessage {
+                severity: AdtMessageSeverity::Info,
+                text: "Activation completed".to_owned(),
+                line: None,
+                object_description: Some("Class ZCL_SAMPLE".to_owned()),
+                href: None,
+            }],
+            published: vec![fractal::sap::source_activation::PublishedInclude {
+                include: fractal::sap::class_include::ClassInclude::Implementations,
+                inactive: AdtSourceSnapshot::from_parts("x".to_owned(), "e1a8".to_owned(), 1),
+                active: AdtSourceSnapshot::from_parts("x".to_owned(), "e1a8".to_owned(), 1),
+            }],
+            staged_by_others: Some(vec![fractal::sap::staged_work::StagedInclude {
+                include: fractal::sap::class_include::ClassInclude::Main,
+                author: Some("COLLEAGUE".to_owned()),
+            }]),
+        });
 
         let json = serde_json::to_value(&output).unwrap();
         assert_eq!(json["status"], "activated_verified");

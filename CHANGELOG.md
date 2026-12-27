@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`--activate` on `edit set`, `edit patch` and `edit set-xml`** activates the object once the
+  write lands, as `edit activate` would, journal included, and adds the activation to the answer.
+  Agents chained a write to `edit activate` in about 240 calls. If the activation fails, the
+  command fails with the activation's own code, and the error says the write is saved inactive,
+  with its SHA-256 to build the fix on. It cannot be combined with `--dry-run`.
 - **`fractal guide` prints every command on one page**, about 11 KB against 81 KB for the whole
   help tree: each command with its arguments and flags, and a short block of the conventions they
   share. It is generated from the installed CLI, so it always matches it. Agents read about 1.2 MB of

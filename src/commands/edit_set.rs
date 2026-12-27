@@ -7,6 +7,7 @@ use fractal::reportable_error::{Report, ReportableError};
 
 use super::{
     dry_run::{ToWrite, announce},
+    edit_activate::{ActivationOutput, Written, activate_written, render_activation_readable},
     edit_lock_warning::still_locked_warning,
     edit_object_identity::EditObjectIdentityOutput,
     staged_edit_policy,
@@ -56,6 +57,9 @@ pub struct EditSourceSetOutput {
     /// Present when the change landed but its lock could not be released.
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
+    /// With `--activate`: the activation that followed the write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activation: Option<ActivationOutput>,
 }
 
 pub async fn edit_source_set(
@@ -92,11 +96,20 @@ pub async fn edit_source_set(
 
     let result =
         replace_adt_source_atomically(&mut client, &profile.edit_policy(), &request).await?;
-    Ok(map_applied_set(
-        profile_name,
-        args.source_file.clone(),
-        result,
-    ))
+    let mut output = map_applied_set(profile_name, args.source_file.clone(), result);
+    if args.activate {
+        let written = Written {
+            object_type: &args.object_type,
+            name: &args.name,
+            transport: &args.transport,
+            stored_sha256: output.stored_sha256.as_deref().unwrap_or_default(),
+        };
+        let activation = activate_written(&mut client, &output.profile, &profile, written).await?;
+        output.status.clone_from(&activation.status);
+        output.activated = true;
+        output.activation = Some(activation);
+    }
+    Ok(output)
 }
 
 pub fn print_edit_source_set(result: &EditSourceSetOutput, output: OutputFormat) {
@@ -177,6 +190,7 @@ fn map_set_preview(
         creates_include: preview.creates_include,
         // A dry run never locks, so there is no lock to leave behind.
         warning: None,
+        activation: None,
     }
 }
 
@@ -204,6 +218,7 @@ fn map_applied_set(
         sap_normalized_source: Some(result.sap_normalized_source),
         creates_include: result.created_include,
         warning: still_locked_warning(result.still_locked),
+        activation: None,
     }
 }
 
@@ -226,6 +241,8 @@ fn render_edit_source_set_readable(result: &EditSourceSetOutput) -> String {
             output,
             "status: dry run; no lock acquired and no source written"
         );
+    } else if result.activated {
+        let _ = writeln!(output, "status: complete source stored, then activated");
     } else {
         let _ = writeln!(
             output,
@@ -256,6 +273,9 @@ fn render_edit_source_set_readable(result: &EditSourceSetOutput) -> String {
     }
     if let Some(warning) = &result.warning {
         let _ = writeln!(output, "warning: {warning}");
+    }
+    if let Some(activation) = &result.activation {
+        let _ = write!(output, "\n{}", render_activation_readable(activation));
     }
     output
 }
@@ -352,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn help_explains_stdin_dry_run_and_no_activation() {
+    fn help_explains_stdin_dry_run_and_activation() {
         let mut command = Cli::command();
         let edit = command
             .find_subcommand_mut("edit")
@@ -362,7 +382,7 @@ mod tests {
             .expect("set subcommand exists");
         let help = set.render_long_help().to_string();
 
-        assert!(help.contains("Does not activate"));
+        assert!(help.contains("save it inactive; `--activate` activates it too"));
         assert!(help.contains("or - for stdin"));
         assert!(help.contains("--dry-run"));
     }
