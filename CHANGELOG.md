@@ -4,6 +4,13 @@
 
 ### Added
 
+- **`role find`, `role show` and `user show` read roles and users**, which agents queried from
+  `AGR_*` and `USR02` by hand about 130 times. `role find --object OBJ --field FIELD=VALUE` lists
+  the roles whose authorization allows every value in the same authorization, as an authorization
+  check does: by the value, `*`, a pattern such as `Z*`, a range, or an org level such as `$BUKRS`,
+  with each role's users today. `role show` gives a role's text, composite and derived roles, users
+  with their validity, and values by object and authorization. `user show` gives a user's type,
+  locks, validity, last logon and roles. Read-only; the password columns are never read.
 - **`transport find` finds requests by object, text or owner**, across every owner and status:
   `--object TYPE:NAME` or a name or `*` pattern (a method or class include counts as its class;
   `TABU:ZTABLE` finds table entries), `--text` (a substring, or a pattern with `*`), `--user`,

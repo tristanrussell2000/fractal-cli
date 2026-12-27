@@ -75,6 +75,8 @@ mod package_tree;
 mod query;
 #[path = "main/raw_output.rs"]
 mod raw_output;
+#[path = "main/roles.rs"]
+mod roles;
 #[path = "main/sap_client.rs"]
 mod sap_client;
 #[path = "main/service_binding.rs"]
@@ -85,6 +87,8 @@ mod source;
 mod table_data;
 #[path = "main/table_metadata.rs"]
 mod table_metadata;
+#[path = "main/table_preview.rs"]
+mod table_preview;
 #[path = "main/transport_create.rs"]
 mod transport_create;
 #[path = "main/transport_search.rs"]

@@ -74,6 +74,16 @@ pub enum Command {
         #[command(subcommand)]
         command: TransportCommand,
     },
+    /// Read roles: what they grant and who holds them. Read-only.
+    Role {
+        #[command(subcommand)]
+        command: RoleCommand,
+    },
+    /// Read a user: type, locks, validity, last logon and roles. Read-only.
+    User {
+        #[command(subcommand)]
+        command: UserCommand,
+    },
     /// Inspect what Fractal recorded before it changed an object.
     ///
     /// A short-horizon undo buffer for the active version, not a backup. Only
@@ -868,6 +878,54 @@ pub enum InternalCommand {
 pub struct ClassRunArgs {
     /// Name of an activated class implementing `if_oo_adt_classrun`.
     pub(crate) class: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RoleCommand {
+    /// One role: its text, composite members, users and authorization values.
+    Show(RoleShowArgs),
+    /// Find the roles that grant an authorization object, with field values.
+    ///
+    /// Every --field must be allowed by the same authorization, as an
+    /// authorization check requires:
+    ///
+    ///     fractal role find --object S_TCODE --field TCD=SE16N
+    ///     fractal role find --object S_TABU_NAM --field ACTVT=03 --field TABLE=ZSAMPLE_T
+    ///     fractal role find --object ZSAMPLE_AUTH --role 'Z*'
+    #[command(verbatim_doc_comment)]
+    Find(RoleFindArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RoleShowArgs {
+    /// Role name.
+    pub(crate) name: String,
+}
+
+#[derive(Debug, Args)]
+pub struct RoleFindArgs {
+    /// Authorization object, such as `S_TCODE`.
+    #[arg(long)]
+    pub(crate) object: String,
+    /// FIELD=VALUE the authorization must allow, by the value itself, `*`, a
+    /// pattern such as `Z*`, a range, or an org level. Repeatable.
+    #[arg(long = "field")]
+    pub(crate) fields: Vec<String>,
+    /// Only roles whose name matches, `*` as a wildcard.
+    #[arg(long)]
+    pub(crate) role: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UserCommand {
+    /// One user: type, locks, validity, last logon, and roles.
+    Show(UserShowArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct UserShowArgs {
+    /// User name.
+    pub(crate) name: String,
 }
 
 #[derive(Debug, Subcommand)]

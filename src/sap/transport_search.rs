@@ -4,13 +4,12 @@
 //! The organizer's own listing answers nothing for released requests, and ADT
 //! has no search by object or text, so every request search reads the tables.
 
-use std::collections::BTreeMap;
-
 use thiserror::Error;
 
 use super::{
     client::SapClient,
     object_address::{ObjectSpecError, parse_object_spec},
+    query_rows::{Rows, in_list, literal},
     repository_kind::RepositoryKind,
     table::{QueryOptions, QueryResult, TableError, run_query},
 };
@@ -378,65 +377,6 @@ fn like_escape(value: &str) -> String {
         .replace('#', "##")
         .replace('_', "#_")
         .replace('%', "#%")
-}
-
-fn literal(value: &str) -> String {
-    value.replace('\'', "''")
-}
-
-fn in_list<S: AsRef<str>>(values: &[S]) -> String {
-    values
-        .iter()
-        .map(|value| format!("'{}'", literal(value.as_ref())))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-struct Rows<'a> {
-    result: &'a QueryResult,
-    columns: BTreeMap<String, usize>,
-}
-
-impl<'a> Rows<'a> {
-    fn new(result: &'a QueryResult) -> Self {
-        let columns = result
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(index, column)| (column.name.to_ascii_uppercase(), index))
-            .collect();
-        Self { result, columns }
-    }
-
-    fn each(&self) -> impl Iterator<Item = Row<'_>> {
-        self.result
-            .rows
-            .iter()
-            .map(|cells| Row { rows: self, cells })
-    }
-}
-
-struct Row<'a> {
-    rows: &'a Rows<'a>,
-    cells: &'a [String],
-}
-
-impl Row<'_> {
-    fn raw(&self, column: &str) -> &str {
-        self.rows
-            .columns
-            .get(column)
-            .and_then(|index| self.cells.get(*index))
-            .map_or("", String::as_str)
-    }
-
-    fn get(&self, column: &str) -> String {
-        self.raw(column).trim().to_owned()
-    }
-
-    fn optional(&self, column: &str) -> Option<String> {
-        Some(self.get(column)).filter(|value| !value.is_empty())
-    }
 }
 
 /// One row per request, the first text kept where `E07T` holds several.

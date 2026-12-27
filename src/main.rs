@@ -9,8 +9,8 @@ mod reported;
 use clap::Parser;
 use cli::{
     AuthCommand, BindingCommand, Cli, Command, DumpCommand, EditCommand, GuardCommand,
-    InternalCommand, JournalCommand, MessageCommand, ObjectCommand, PackageCommand, SelfCommand,
-    SystemCommand, TableCommand, TransportCommand,
+    InternalCommand, JournalCommand, MessageCommand, ObjectCommand, PackageCommand, RoleCommand,
+    SelfCommand, SystemCommand, TableCommand, TransportCommand, UserCommand,
 };
 use commands::auth::{
     auth_list, auth_login, auth_password, auth_remove, auth_set, print_auth_list, print_auth_login,
@@ -43,6 +43,9 @@ use commands::object_delete::{object_delete, print_object_delete};
 use commands::object_show::{object_show, print_object_show};
 use commands::package::{package_items, package_tree, print_package_items, print_package_tree};
 use commands::query::{print_query, query};
+use commands::role::{
+    print_role_find, print_role_show, print_user_show, role_find, role_show, user_show,
+};
 use commands::self_update::{print_self_check, print_self_update, self_check, self_update};
 use commands::system::{print_system_list, print_system_test, system_list, system_test};
 use commands::table::{print_table_data, print_table_metadata, table_data, table_metadata};
@@ -316,6 +319,36 @@ async fn run(cli: &Cli, output: OutputFormat) -> i32 {
                 || query(cli.profile.as_deref(), args),
                 print_query,
                 output.or_raw(args.raw),
+            )
+            .await
+        }
+        Command::Role {
+            command: RoleCommand::Show(args),
+        } => {
+            run_and_print_with_async(
+                || role_show(cli.profile.as_deref(), args),
+                print_role_show,
+                output,
+            )
+            .await
+        }
+        Command::Role {
+            command: RoleCommand::Find(args),
+        } => {
+            run_and_print_with_async(
+                || role_find(cli.profile.as_deref(), args),
+                print_role_find,
+                output,
+            )
+            .await
+        }
+        Command::User {
+            command: UserCommand::Show(args),
+        } => {
+            run_and_print_with_async(
+                || user_show(cli.profile.as_deref(), args),
+                print_user_show,
+                output,
             )
             .await
         }

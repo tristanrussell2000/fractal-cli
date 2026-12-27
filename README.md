@@ -180,6 +180,8 @@ fractal object     search | source | xml | info | show | outline | definition | 
 fractal table      data | metadata | set | insert | remove
 fractal query      <complete SELECT, or - for stdin>
 fractal transport  list | find | show | create
+fractal role       show | find
+fractal user       show
 fractal edit       create | read | patch | set | set-xml | check | inactive | activate | discard
 fractal message    list | set
 fractal binding    show | publish | unpublish | get
@@ -274,6 +276,12 @@ owner and status: `--object CLAS:ZCL_SAMPLE` (a name or a `*` pattern also works
 finds table entries), `--text '/ui5/RA/*'`. `fractal transport show <REQUEST> --keys` adds the table
 keys each customizing entry carries, and `fractal transport create --type customizing` makes a
 customizing request.
+
+`fractal role find --object S_TABU_NAM --field ACTVT=03 --field TABLE=ZSAMPLE_T` lists the roles
+whose authorization allows every value, all in the same authorization, as a check would: by the
+value, `*`, a pattern, a range or an org level. `fractal role show <ROLE>` gives a role's users and
+values, and `fractal user show <USER>` a user's locks, validity, last logon and roles. All three only
+read.
 
 An activated service binding is not yet a service. `fractal binding publish <SRVB>`
 registers it with the gateway, as OData V2 or V4 according to the binding, and confirms it by
