@@ -1286,12 +1286,15 @@ pub struct EditSourcePatchArgs {
     /// class has none yet.
     #[arg(long, value_enum)]
     pub(crate) include: Option<ClassIncludeArg>,
-    /// Exact literal source text that must occur once.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(crate) find: String,
-    /// Replacement source text.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(crate) replace: String,
+    /// Exact literal source text that must occur once. Repeat `--find` and
+    /// `--replace` for several changes in one write: they pair up in order,
+    /// each find is matched against the source as read, no two may overlap,
+    /// and if any pair fails nothing is written.
+    #[arg(long, required = true, allow_hyphen_values = true)]
+    pub(crate) find: Vec<String>,
+    /// Replacement source text, one for each `--find`.
+    #[arg(long, required = true, allow_hyphen_values = true)]
+    pub(crate) replace: Vec<String>,
     /// Only patch source matching this SHA-256 from a previous read or preview.
     #[arg(long)]
     pub(crate) expected_sha256: Option<String>,

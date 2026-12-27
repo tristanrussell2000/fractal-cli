@@ -84,6 +84,25 @@ pub enum SourceChangePlanError {
     BlankReplacementSource,
     #[error("the complete replacement source is identical to the current source")]
     SourceReplacementNoChanges,
+    #[error("finds {first} and {second} overlap in the source")]
+    AnchorsOverlap { first: usize, second: usize },
+    /// One pair of a patch with several, numbered from 1.
+    #[error("find {pair}: {source}")]
+    InPair {
+        pair: usize,
+        source: Box<Self>,
+    },
+}
+
+impl SourceChangePlanError {
+    /// The error itself, whichever pair it came from.
+    #[must_use]
+    pub fn unpaired(&self) -> &Self {
+        match self {
+            Self::InPair { source, .. } => source.unpaired(),
+            other => other,
+        }
+    }
 }
 
 impl ReportableError for SourceChangePlanError {
@@ -105,6 +124,14 @@ impl ReportableError for SourceChangePlanError {
                 .with_hint("Provide the complete non-blank source for the object."),
             Self::SourceReplacementNoChanges => Report::new("source_replacement_no_change")
                 .with_hint("The supplied complete source already matches SAP's current inactive source."),
+            Self::AnchorsOverlap { .. } => Report::new("patch_anchors_overlap").with_hint(
+                "Each find is matched against the source as read, so two may not share text. Merge them into one pair.",
+            ),
+            Self::InPair { pair, source } => {
+                let report = source.report();
+                let hint = report.hint.clone().unwrap_or_default();
+                report.with_hint(format!("Pair {pair} (its --find and --replace): {hint}").trim_end().to_owned())
+            }
         }
     }
 }
@@ -151,51 +178,95 @@ pub fn source_sha256(source: &str) -> String {
     hash
 }
 
-/// Plans one literal replacement against a known source version.
+/// One literal replacement of a patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchChange {
+    pub find: String,
+    pub replace: String,
+}
+
+/// Plans literal replacements against a known source version.
 ///
-/// This function does not perform I/O. The find text must occur exactly once,
-/// and `expected_sha256` must match the supplied source before a plan is
-/// returned.
+/// This function does not perform I/O. Every find is matched against `source`
+/// as given, not as earlier changes left it: each must occur exactly once, no
+/// two may overlap, and `expected_sha256` must match `source`. With several
+/// changes, an error names the pair it came from.
 ///
 /// `source` is LF text; the find and replacement text may use either line
 /// ending.
 ///
 /// # Errors
 ///
-/// Returns [`SourceChangePlanError`] when the expected hash is invalid or stale, the find
-/// text is empty, absent, or ambiguous, or the replacement produces no change.
+/// Returns [`SourceChangePlanError`] when the expected hash is invalid or stale,
+/// a find text is empty, absent, or ambiguous, a replacement changes nothing,
+/// or two finds overlap.
 pub fn plan_patch(
     source: &str,
-    find: &str,
-    replace: &str,
+    changes: &[PatchChange],
     expected_sha256: &str,
 ) -> Result<PatchPlan, SourceChangePlanError> {
-    if find.is_empty() {
-        return Err(SourceChangePlanError::EmptyFind);
+    let numbered = changes.len() > 1;
+    let in_pair = |pair: usize, error| {
+        if numbered {
+            SourceChangePlanError::InPair {
+                pair,
+                source: Box::new(error),
+            }
+        } else {
+            error
+        }
+    };
+    if let Some(pair) = changes.iter().position(|change| change.find.is_empty()) {
+        return Err(in_pair(pair + 1, SourceChangePlanError::EmptyFind));
     }
     verify_expected_sha256(Some(expected_sha256), source)?;
-    let original_sha256 = source_sha256(source);
-
-    let find = to_lf(find);
-    let occurrences = source.matches(&find).count();
-    match occurrences {
-        0 => return Err(SourceChangePlanError::AnchorNotFound),
-        1 => {}
-        _ => return Err(SourceChangePlanError::AnchorAmbiguous { occurrences }),
+    let mut spans = Vec::with_capacity(changes.len());
+    for (index, change) in changes.iter().enumerate() {
+        let pair = index + 1;
+        let find = to_lf(&change.find);
+        let replace = to_lf(&change.replace);
+        let starts: Vec<usize> = source.match_indices(&find).map(|(at, _)| at).collect();
+        let start = match starts.as_slice() {
+            [] => return Err(in_pair(pair, SourceChangePlanError::AnchorNotFound)),
+            [start] => *start,
+            _ => {
+                let occurrences = starts.len();
+                return Err(in_pair(
+                    pair,
+                    SourceChangePlanError::AnchorAmbiguous { occurrences },
+                ));
+            }
+        };
+        if replace == find {
+            return Err(in_pair(pair, SourceChangePlanError::NoChanges));
+        }
+        spans.push((start, start + find.len(), replace, pair));
     }
-
-    let updated_source = source.replacen(&find, &to_lf(replace), 1);
-    if updated_source == source {
-        return Err(SourceChangePlanError::NoChanges);
+    spans.sort_by_key(|(start, ..)| *start);
+    for window in spans.windows(2) {
+        let (earlier, later) = (&window[0], &window[1]);
+        if later.0 < earlier.1 {
+            return Err(SourceChangePlanError::AnchorsOverlap {
+                first: earlier.3.min(later.3),
+                second: earlier.3.max(later.3),
+            });
+        }
     }
-
+    let mut updated_source = String::with_capacity(source.len());
+    let mut copied = 0;
+    for (start, end, replace, _) in &spans {
+        updated_source.push_str(&source[copied..*start]);
+        updated_source.push_str(replace);
+        copied = *end;
+    }
+    updated_source.push_str(&source[copied..]);
     Ok(PatchPlan {
-        original_sha256,
+        original_sha256: source_sha256(source),
         updated_sha256: source_sha256(&updated_source),
         original_bytes: source.len(),
         updated_bytes: updated_source.len(),
         updated_source,
-        replacements: 1,
+        replacements: changes.len(),
     })
 }
 
@@ -309,12 +380,71 @@ mod tests {
 
     const SOURCE: &str = "REPORT zsample.\nWRITE 'before'.\n";
 
+    fn one(find: &str, replace: &str) -> PatchChange {
+        PatchChange {
+            find: find.to_owned(),
+            replace: replace.to_owned(),
+        }
+    }
+
     fn source_hash() -> String {
         source_sha256(SOURCE)
     }
 
     fn plan(source: &str, find: &str, replace: &str) -> Result<PatchPlan, SourceChangePlanError> {
-        plan_patch(source, find, replace, &source_sha256(source))
+        plan_patch(source, &[one(find, replace)], &source_sha256(source))
+    }
+
+    #[test]
+    fn several_pairs_match_the_source_as_read_in_any_order() {
+        let source = "a = 1.\nb = 2.\nc = 3.\n";
+        let changes = [one("c = 3.", "c = 30."), one("a = 1.", "b = 2.")];
+        let plan = plan_patch(source, &changes, &source_sha256(source)).unwrap();
+        // The second pair's replacement makes a second `b = 2.`; the first
+        // pair was matched before that, against the source as read.
+        assert_eq!(plan.updated_source, "b = 2.\nb = 2.\nc = 30.\n");
+        assert_eq!(plan.replacements, 2);
+    }
+
+    #[test]
+    fn a_failing_pair_is_named_and_nothing_is_planned() {
+        let source = "a = 1.\nb = 2.\n";
+        let error = plan_patch(
+            source,
+            &[one("a = 1.", "a = 10."), one("z = 9.", "z = 0.")],
+            &source_sha256(source),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "patch_anchor_not_found");
+        assert_eq!(error.unpaired(), &SourceChangePlanError::AnchorNotFound);
+        assert_eq!(
+            error.to_string(),
+            "find 2: patch find text was not found in the source"
+        );
+        assert!(
+            error
+                .hint()
+                .unwrap()
+                .starts_with("Pair 2 (its --find and --replace): Copy")
+        );
+    }
+
+    #[test]
+    fn overlapping_finds_are_refused() {
+        let source = "a = 1.\nb = 2.\n";
+        let error = plan_patch(
+            source,
+            &[one("b = 2.", "b = 20."), one("1.\nb", "1.\nbb")],
+            &source_sha256(source),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            SourceChangePlanError::AnchorsOverlap {
+                first: 1,
+                second: 2
+            }
+        );
     }
 
     #[test]
@@ -363,7 +493,7 @@ mod tests {
 
     #[test]
     fn plans_one_exact_replacement() {
-        let plan = plan_patch(SOURCE, "'before'", "'after'", &source_hash()).unwrap();
+        let plan = plan_patch(SOURCE, &[one("'before'", "'after'")], &source_hash()).unwrap();
 
         assert_eq!(plan.updated_source, "REPORT zsample.\nWRITE 'after'.\n");
         assert_eq!(plan.original_sha256, source_hash());
@@ -377,7 +507,7 @@ mod tests {
     fn accepts_an_uppercase_expected_hash() {
         let hash = source_hash().to_ascii_uppercase();
 
-        assert!(plan_patch(SOURCE, "before", "after", &hash).is_ok());
+        assert!(plan_patch(SOURCE, &[one("before", "after")], &hash).is_ok());
     }
 
     #[test]
@@ -392,7 +522,7 @@ mod tests {
     #[test]
     fn rejects_an_invalid_expected_hash() {
         assert_eq!(
-            plan_patch(SOURCE, "before", "after", "not-a-hash"),
+            plan_patch(SOURCE, &[one("before", "after")], "not-a-hash"),
             Err(SourceChangePlanError::InvalidExpectedSha256)
         );
     }
@@ -400,7 +530,7 @@ mod tests {
     #[test]
     fn rejects_a_stale_expected_hash_before_matching_the_anchor() {
         let stale = source_sha256("older source");
-        let error = plan_patch(SOURCE, "missing", "after", &stale).unwrap_err();
+        let error = plan_patch(SOURCE, &[one("missing", "after")], &stale).unwrap_err();
 
         assert!(matches!(
             error,
@@ -412,7 +542,7 @@ mod tests {
     #[test]
     fn rejects_an_empty_anchor() {
         assert_eq!(
-            plan_patch(SOURCE, "", "after", &source_hash()),
+            plan_patch(SOURCE, &[one("", "after")], &source_hash()),
             Err(SourceChangePlanError::EmptyFind)
         );
     }
@@ -420,7 +550,7 @@ mod tests {
     #[test]
     fn rejects_a_missing_anchor() {
         assert_eq!(
-            plan_patch(SOURCE, "not present", "after", &source_hash()),
+            plan_patch(SOURCE, &[one("not present", "after")], &source_hash()),
             Err(SourceChangePlanError::AnchorNotFound)
         );
     }
@@ -428,7 +558,8 @@ mod tests {
     #[test]
     fn rejects_an_ambiguous_anchor() {
         let source = "WRITE value.\nWRITE value.\n";
-        let error = plan_patch(source, "WRITE", "SKIP", &source_sha256(source)).unwrap_err();
+        let error =
+            plan_patch(source, &[one("WRITE", "SKIP")], &source_sha256(source)).unwrap_err();
 
         assert_eq!(
             error,
@@ -440,7 +571,7 @@ mod tests {
     #[test]
     fn rejects_a_no_op_replacement() {
         assert_eq!(
-            plan_patch(SOURCE, "before", "before", &source_hash()),
+            plan_patch(SOURCE, &[one("before", "before")], &source_hash()),
             Err(SourceChangePlanError::NoChanges)
         );
     }

@@ -18,19 +18,19 @@ use super::{
     },
 };
 use crate::reportable_error::{Report, ReportableError};
-use crate::source_change::{SourceChangePlanError, plan_patch};
+use crate::source_change::{PatchChange, SourceChangePlanError, plan_patch};
 
 use super::staged_work::{
     StagedEditPolicy, StagedWorkError, StagedWorkTarget, refuse_when_staged_by_another,
 };
 
-/// One exact source replacement to preview or perform against an ADT object.
+/// Exact source replacements to preview or perform against an ADT object, all
+/// in one write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdtSourcePatchRequest {
     pub object_type: EditableAdtObjectType,
     pub name: String,
-    pub find: String,
-    pub replace: String,
+    pub changes: Vec<PatchChange>,
     pub expected_sha256: Option<String>,
     pub transport: Option<String>,
     /// What to do about an edit somebody else has staged here: patching it
@@ -127,13 +127,16 @@ impl ReportableError for AdtSourcePatchError {
             // The pure planner cannot name the object, so the operation error —
             // the layer that validated the identity — adds the exact command
             // that produces a usable anchor or a current revision hash.
-            Self::Patch {
-                identity,
-                source:
-                    source @ (SourceChangePlanError::AnchorNotFound
-                    | SourceChangePlanError::AnchorAmbiguous { .. }
-                    | SourceChangePlanError::SourceHashMismatch { .. }),
-            } => identity.read_current_source(source.report()),
+            Self::Patch { identity, source }
+                if matches!(
+                    source.unpaired(),
+                    SourceChangePlanError::AnchorNotFound
+                        | SourceChangePlanError::AnchorAmbiguous { .. }
+                        | SourceChangePlanError::SourceHashMismatch { .. }
+                ) =>
+            {
+                identity.read_current_source(source.report())
+            }
             Self::Patch { source, .. } => source.report(),
             Self::StoredSourceRead { identity, source } => identity
                 .reread_after_write(source.report())
@@ -142,7 +145,7 @@ impl ReportableError for AdtSourcePatchError {
     }
 }
 
-/// Applies one exact literal patch while holding a native ADT object lock.
+/// Applies exact literal patches, in one write, while holding a native ADT object lock.
 ///
 /// The current editable source is read only after the lock is acquired. An
 /// expected SHA-256 is therefore optional: when supplied it provides an
@@ -197,12 +200,7 @@ pub async fn patch_adt_source_atomically(
             .expected_sha256
             .as_deref()
             .unwrap_or(&original.sha256);
-        let plan = plan_patch(
-            &original.source,
-            &request.find,
-            &request.replace,
-            expected_sha256,
-        )?;
+        let plan = plan_patch(&original.source, &request.changes, expected_sha256)?;
         Ok(PlannedInactiveSourceChange {
             proposed: AdtSourceSnapshot::from_parts(
                 plan.updated_source,
@@ -228,7 +226,7 @@ pub async fn patch_adt_source_atomically(
     })
 }
 
-/// Plans one exact source patch without locking, writing, or activating.
+/// Plans exact source patches without locking, writing, or activating.
 ///
 /// The preview is based on the inactive source requested at the time of this
 /// call. A later write still acquires a lock and repeats the read and planning
@@ -267,16 +265,12 @@ pub async fn preview_adt_source_patch(
         .expected_sha256
         .as_deref()
         .unwrap_or(&original.snapshot.sha256);
-    let plan = plan_patch(
-        &original.snapshot.source,
-        &request.find,
-        &request.replace,
-        expected_sha256,
-    )
-    .map_err(|source| AdtSourcePatchError::Patch {
-        identity: Box::new(identity.clone()),
-        source,
-    })?;
+    let plan = plan_patch(&original.snapshot.source, &request.changes, expected_sha256).map_err(
+        |source| AdtSourcePatchError::Patch {
+            identity: Box::new(identity.clone()),
+            source,
+        },
+    )?;
 
     Ok(AdtSourcePatchPreview {
         identity,

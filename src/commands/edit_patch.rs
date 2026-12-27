@@ -14,6 +14,7 @@ use crate::{
     output::{OutputFormat, print_json},
     reported::Reported,
 };
+use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::{
     editable_source::EditableAdtObjectType,
     source_patch::{
@@ -21,7 +22,7 @@ use fractal::sap::{
         patch_adt_source_atomically, preview_adt_source_patch,
     },
 };
-use fractal::source_change::same_source;
+use fractal::source_change::{PatchChange, same_source};
 
 // The flags are the agent-facing JSON contract: `dry_run`, `wrote_source`, and
 // `activated` are separately meaningful because a caller must be able to tell a
@@ -60,12 +61,12 @@ pub async fn edit_source_patch(
     args: &EditSourcePatchArgs,
 ) -> Result<EditSourcePatchOutput, Reported> {
     let object_type = EditableAdtObjectType::parse(&args.object_type)?;
+    let changes = changes(args)?;
     let (profile_name, profile, mut client) = connect(explicit_profile).await?;
     let request = AdtSourcePatchRequest {
         object_type,
         name: args.name.clone(),
-        find: args.find.clone(),
-        replace: args.replace.clone(),
+        changes,
         expected_sha256: args.expected_sha256.clone(),
         transport: args.transport.clone(),
         staged_edits: staged_edit_policy(args.force, &profile.username),
@@ -92,6 +93,40 @@ pub async fn edit_source_patch(
         output.activation = Some(activation);
     }
     Ok(output)
+}
+
+/// `--find` and `--replace` paired in order.
+fn changes(args: &EditSourcePatchArgs) -> Result<Vec<PatchChange>, PairsMismatched> {
+    if args.find.len() != args.replace.len() {
+        return Err(PairsMismatched {
+            finds: args.find.len(),
+            replaces: args.replace.len(),
+        });
+    }
+    Ok(args
+        .find
+        .iter()
+        .zip(&args.replace)
+        .map(|(find, replace)| PatchChange {
+            find: find.clone(),
+            replace: replace.clone(),
+        })
+        .collect())
+}
+
+/// A patch with a different number of finds and replacements.
+#[derive(Debug, thiserror::Error)]
+#[error("{finds} --find but {replaces} --replace")]
+pub struct PairsMismatched {
+    finds: usize,
+    replaces: usize,
+}
+
+impl ReportableError for PairsMismatched {
+    fn report(&self) -> Report {
+        Report::new("patch_pairs_mismatched")
+            .with_hint("Give one --replace for each --find; they pair up in order.")
+    }
 }
 
 pub fn print_edit_source_patch(result: &EditSourcePatchOutput, output: OutputFormat) {
@@ -227,6 +262,35 @@ mod tests {
     }
 
     #[test]
+    fn finds_and_replaces_pair_up_in_order_and_must_match_in_number() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec![
+                "fractal", "edit", "patch", "--type", "PROG", "--name", "ZSAMPLE",
+            ];
+            argv.extend_from_slice(extra);
+            patch_args(Cli::try_parse_from(argv).unwrap())
+        };
+        let args = parse(&[
+            "--find",
+            "a",
+            "--replace",
+            "b",
+            "--find",
+            "c",
+            "--replace",
+            "d",
+        ]);
+        let pairs = changes(&args).unwrap();
+        assert_eq!(
+            (pairs[1].find.as_str(), pairs[1].replace.as_str()),
+            ("c", "d")
+        );
+
+        let error = changes(&parse(&["--find", "a", "--find", "c", "--replace", "d"])).unwrap_err();
+        assert_eq!(error.code(), "patch_pairs_mismatched");
+    }
+
+    #[test]
     fn parses_patch_arguments_with_an_optional_hash_and_dry_run() {
         let args = patch_args(
             Cli::try_parse_from([
@@ -252,8 +316,8 @@ mod tests {
 
         assert_eq!(args.object_type, "prog");
         assert_eq!(args.name, "ZSAMPLE");
-        assert_eq!(args.find, "WRITE 'before'.");
-        assert_eq!(args.replace, "WRITE 'after'.");
+        assert_eq!(args.find, ["WRITE 'before'."]);
+        assert_eq!(args.replace, ["WRITE 'after'."]);
         assert_eq!(args.expected_sha256, Some("a".repeat(64)));
         assert_eq!(args.transport.as_deref(), Some("ab1k900575"));
         assert!(args.dry_run);

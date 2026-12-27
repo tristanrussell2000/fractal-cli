@@ -1,5 +1,6 @@
 use crate::adt_edit_mock::{AdtEditSession, SequentialResponses};
 use fractal::reportable_error::ReportableError;
+use fractal::source_change::PatchChange;
 use fractal::{
     config::Profile,
     sap::{
@@ -41,8 +42,10 @@ fn patch_request() -> AdtSourcePatchRequest {
     AdtSourcePatchRequest {
         object_type: EditableAdtObjectType::Program,
         name: "zsample".to_owned(),
-        find: "'before'".to_owned(),
-        replace: "'after'".to_owned(),
+        changes: vec![PatchChange {
+            find: "'before'".to_owned(),
+            replace: "'after'".to_owned(),
+        }],
         expected_sha256: None,
         transport: None,
         staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
@@ -464,7 +467,7 @@ async fn missing_patch_anchor_is_checked_under_lock_and_then_unlocked() {
     mount_source_read(&server, ORIGINAL_SOURCE).await;
     mount_unlock(&server, 200).await;
     let mut request = patch_request();
-    request.find = "not present".to_owned();
+    request.changes[0].find = "not present".to_owned();
 
     let profile = profile(server.uri());
     let mut client = SapClient::new(&profile, "password".to_owned()).unwrap();
@@ -721,8 +724,10 @@ fn class_patch(include: fractal::sap::class_include::ClassInclude) -> AdtSourceP
     AdtSourcePatchRequest {
         object_type: EditableAdtObjectType::Class,
         name: "zcl_sample".to_owned(),
-        find: "'before'".to_owned(),
-        replace: "'after'".to_owned(),
+        changes: vec![PatchChange {
+            find: "'before'".to_owned(),
+            replace: "'after'".to_owned(),
+        }],
         expected_sha256: None,
         transport: None,
         staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,
@@ -793,7 +798,7 @@ async fn a_missing_anchor_in_an_include_suggests_reading_that_include() {
     let profile = CLASS.profile(server.uri(), &["Z*"]);
     let mut client = SapClient::new(&profile, "password".to_owned()).unwrap();
     let mut request = class_patch(fractal::sap::class_include::ClassInclude::Implementations);
-    request.find = "not present".to_owned();
+    request.changes[0].find = "not present".to_owned();
     let error = patch_adt_source_atomically(&mut client, &profile.edit_policy(), &request)
         .await
         .unwrap_err();
@@ -887,8 +892,10 @@ async fn a_multi_line_lf_anchor_patches_crlf_source_and_writes_crlf() {
     let profile = profile(server.uri());
     let mut client = SapClient::new(&profile, "password".to_owned()).unwrap();
     let request = AdtSourcePatchRequest {
-        find: "WRITE 'before'.\nWRITE 'end'.".to_owned(),
-        replace: "WRITE 'before'.\nWRITE 'middle'.\nWRITE 'end'.".to_owned(),
+        changes: vec![PatchChange {
+            find: "WRITE 'before'.\nWRITE 'end'.".to_owned(),
+            replace: "WRITE 'before'.\nWRITE 'middle'.\nWRITE 'end'.".to_owned(),
+        }],
         ..patch_request()
     };
     let result = patch_adt_source_atomically(&mut client, &profile.edit_policy(), &request)
@@ -925,5 +932,88 @@ async fn a_patch_over_another_users_staged_edit_is_refused_before_the_lock() {
 
     assert_eq!(error.code(), "edit_staged_by_another_user");
     assert!(error.message().contains("COLLEAGUE"), "{}", error.message());
+    server.verify().await;
+}
+
+fn two_changes(second_find: &str) -> AdtSourcePatchRequest {
+    let mut request = patch_request();
+    request.changes.push(PatchChange {
+        find: second_find.to_owned(),
+        replace: "REPORT zsample.\n* two changes\n".to_owned(),
+    });
+    request
+}
+
+#[tokio::test]
+async fn several_changes_are_one_locked_write() {
+    let combined = "REPORT zsample.\n* two changes\nWRITE 'after'.\n";
+    let server = MockServer::start().await;
+    mount_csrf_session(&server).await;
+    mount_successful_lock(&server).await;
+    Mock::given(method("GET"))
+        .and(path(SOURCE_PATH))
+        .and(query_param("version", "inactive"))
+        .respond_with(SequentialResponses::sources(&[ORIGINAL_SOURCE, combined]))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path(SOURCE_PATH))
+        .and(body_string(combined))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    mount_unlock(&server, 200).await;
+
+    let profile = profile(server.uri());
+    let mut client = SapClient::new(&profile, "password".to_owned()).unwrap();
+    let result = patch_adt_source_atomically(
+        &mut client,
+        &profile.edit_policy(),
+        &two_changes("REPORT zsample.\n"),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.replacements, 2);
+    assert_eq!(result.stored.source, combined);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_failing_second_change_writes_nothing_and_names_its_pair() {
+    let server = MockServer::start().await;
+    mount_csrf_session(&server).await;
+    mount_successful_lock(&server).await;
+    mount_source_read(&server, ORIGINAL_SOURCE).await;
+    mount_unlock(&server, 200).await;
+
+    let profile = profile(server.uri());
+    let mut client = SapClient::new(&profile, "password".to_owned()).unwrap();
+    let error = patch_adt_source_atomically(
+        &mut client,
+        &profile.edit_policy(),
+        &two_changes("not present"),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.code(), "patch_anchor_not_found");
+    assert!(error.to_string().starts_with("find 2:"), "{error}");
+    let hint = error.hint().unwrap();
+    assert!(hint.contains("Pair 2"), "{hint}");
+    assert!(
+        hint.contains("fractal edit read --type PROG --name ZSAMPLE --version inactive"),
+        "{hint}"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method.as_str() != "PUT")
+    );
     server.verify().await;
 }

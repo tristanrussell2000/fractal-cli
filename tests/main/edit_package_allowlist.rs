@@ -15,6 +15,7 @@ use fractal::sap::{
     object_deletion::{AdtObjectDeletionRequest, delete_adt_object},
     source_patch::{AdtSourcePatchRequest, patch_adt_source_atomically},
 };
+use fractal::source_change::PatchChange;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path, query_param},
@@ -70,8 +71,10 @@ fn patch_request() -> AdtSourcePatchRequest {
     AdtSourcePatchRequest {
         object_type: EditableAdtObjectType::Program,
         name: "zsample".to_owned(),
-        find: "old".to_owned(),
-        replace: "new".to_owned(),
+        changes: vec![PatchChange {
+            find: "old".to_owned(),
+            replace: "new".to_owned(),
+        }],
         expected_sha256: None,
         transport: None,
         staged_edits: fractal::sap::staged_work::StagedEditPolicy::Overwrite,

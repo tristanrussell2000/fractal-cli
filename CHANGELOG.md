@@ -4,6 +4,10 @@
 
 ### Added
 
+- **`edit patch` takes several `--find`/`--replace` pairs**, written in one locked write, all or
+  nothing. Every find is matched against the source as read, so order does not matter, and two may
+  not overlap; a failing pair is named in the error and nothing is written. Agents ran two to four
+  patches on one object in one call, or patched it again straight after, about 25 times.
 - **`test` gives each program its own verdict.** A run over several classes now lists every program
   under `programs`, with its own `green`, its counts, and its passes per test class; the readable
   output adds a line per program. Agents looped over classes one run at a time in about 100 calls to

@@ -783,11 +783,7 @@ pub fn summarize(xml: &str, targets: &[UnitTarget]) -> Result<UnitRunSummary, Un
         for class in &program.classes {
             summary.totals.test_classes += 1;
             let wide = class_wide(class);
-            blocked |= class
-                .alerts
-                .iter()
-                .chain(&wide)
-                .any(UnitAlert::is_blocking);
+            blocked |= class.alerts.iter().chain(&wide).any(UnitAlert::is_blocking);
             for alert in &class.alerts {
                 let repeated = wide.iter().any(|other| other.same_message(alert));
                 summary.other_alerts.push(ScopedAlert {
