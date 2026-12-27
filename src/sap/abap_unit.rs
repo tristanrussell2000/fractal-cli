@@ -45,7 +45,7 @@ use super::{
     adt_response::parse_adt_document,
     client::{SapClient, SapClientError},
     find_attribute_value, find_children,
-    repository_kind::RepositoryKind,
+    repository_kind::{RepositoryKind, uri_under},
 };
 use crate::reportable_error::{Report, ReportableError};
 
@@ -81,21 +81,22 @@ impl UnitTargetType {
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
+        self.kind().as_str()
+    }
+
+    const fn kind(self) -> RepositoryKind {
         match self {
             Self::Class => RepositoryKind::Clas,
             Self::Program => RepositoryKind::Prog,
             Self::FunctionGroup => RepositoryKind::Fugr,
             Self::Package => RepositoryKind::Devc,
         }
-        .as_str()
     }
 
     const fn collection(self) -> &'static str {
-        match self {
-            Self::Class => "/sap/bc/adt/oo/classes",
-            Self::Program => "/sap/bc/adt/programs/programs",
-            Self::FunctionGroup => "/sap/bc/adt/functions/groups",
-            Self::Package => "/sap/bc/adt/packages",
+        match self.kind().collection_path() {
+            Some(path) => path,
+            None => unreachable!(),
         }
     }
 }
@@ -112,14 +113,7 @@ pub struct UnitTarget {
 
 impl UnitTarget {
     fn uri(&self) -> String {
-        format!(
-            "{}/{}",
-            self.target_type.collection(),
-            self.name
-                .to_ascii_lowercase()
-                .replace('/', "%2f")
-                .replace('$', "%24")
-        )
+        uri_under(self.target_type.collection(), &self.name)
     }
 
     /// How the target reads in a result: `CLAS ZCL_X`, `CLAS ZCL_X LTC_Y`,

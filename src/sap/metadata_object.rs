@@ -44,7 +44,7 @@ use super::{
         delete_validated_adt_object, preview_validated_deletion,
     },
     object_family::AdtObjectFamily,
-    repository_kind::{AdtObjectType, RepositoryKind},
+    repository_kind::{AdtObjectType, RepositoryKind, uri_under},
     transport_check::{TransportRefusal, explain_refusal, is_transport_refusal},
 };
 use crate::{
@@ -105,16 +105,20 @@ impl MetadataAdtObjectType {
         self.repository_kind().as_str()
     }
 
+    /// The ADT collection this object family lives under. Reading appends the
+    /// object name; creation POSTs to the collection itself.
     #[must_use]
     pub const fn collection_path(self) -> &'static str {
-        match self {
-            Self::DataElement => "/sap/bc/adt/ddic/dataelements",
-            Self::Domain => "/sap/bc/adt/ddic/domains",
-            Self::TableType => "/sap/bc/adt/ddic/tabletypes",
-            // Not under `ddic/`, unlike every other member of this family.
-            Self::MessageClass => "/sap/bc/adt/messageclass",
-            Self::ServiceBinding => "/sap/bc/adt/businessservices/bindings",
+        match self.repository_kind().collection_path() {
+            Some(path) => path,
+            None => unreachable!(),
         }
+    }
+
+    /// The URI of the object named `name`.
+    #[must_use]
+    pub fn object_uri(self, name: &str) -> String {
+        uri_under(self.collection_path(), name)
     }
 
     /// SAP's own subtype code, which the creation payload has to carry.
@@ -417,11 +421,9 @@ pub fn metadata_object_identity(
         AdtEditTargetValidationError::InvalidObject(error)
     })?;
     validate_customer_namespace(&name, &policy.customer_namespaces)?;
-    let path_name = name.to_ascii_lowercase().replace('/', "%2f");
-
     Ok(AdtObjectIdentity {
         object_type: AdtObjectFamily::Metadata(object_type),
-        object_uri: format!("{}/{path_name}", object_type.collection_path()),
+        object_uri: object_type.object_uri(&name),
         name,
         // The whole point of this family: there is no source to point at.
         source_uri: None,
@@ -880,6 +882,34 @@ fn xml_escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_metadata_type_has_its_collection() {
+        for (object_type, expected) in [
+            (
+                MetadataAdtObjectType::DataElement,
+                "/sap/bc/adt/ddic/dataelements/zsample",
+            ),
+            (
+                MetadataAdtObjectType::Domain,
+                "/sap/bc/adt/ddic/domains/zsample",
+            ),
+            (
+                MetadataAdtObjectType::TableType,
+                "/sap/bc/adt/ddic/tabletypes/zsample",
+            ),
+            (
+                MetadataAdtObjectType::MessageClass,
+                "/sap/bc/adt/messageclass/zsample",
+            ),
+            (
+                MetadataAdtObjectType::ServiceBinding,
+                "/sap/bc/adt/businessservices/bindings/zsample",
+            ),
+        ] {
+            assert_eq!(object_type.object_uri("ZSAMPLE"), expected);
+        }
+    }
 
     #[test]
     fn an_unverified_write_suggests_reading_the_version_it_wrote() {

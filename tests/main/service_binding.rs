@@ -342,7 +342,7 @@ async fn a_refusal_inside_a_200_is_a_failure_with_sap_s_reason() {
     assert!(error.hint().unwrap().contains("Metadata not loaded"));
     assert_eq!(
         error.suggested_command().as_deref(),
-        Some("fractal binding show --name ZSAMPLE_UI_O4")
+        Some("fractal binding show ZSAMPLE_UI_O4")
     );
     server.verify().await;
 }
@@ -411,7 +411,7 @@ async fn a_missing_binding_points_at_search() {
     assert_eq!(error.code(), "binding_not_found");
     assert_eq!(
         error.suggested_command().as_deref(),
-        Some("fractal object search ZSAMPLE_UI_O4 --kind SRVB")
+        Some("fractal object search ZSAMPLE_UI_O4 --type SRVB")
     );
 }
 
@@ -501,7 +501,7 @@ async fn get_refuses_an_unpublished_service_without_calling_it() {
         error
             .hint()
             .unwrap()
-            .contains("fractal binding publish --name ZSAMPLE_UI_O4")
+            .contains("fractal binding publish ZSAMPLE_UI_O4")
     );
     server.verify().await;
 }

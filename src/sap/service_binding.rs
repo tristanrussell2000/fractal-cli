@@ -449,11 +449,7 @@ fn read_identity(name: &str) -> Result<AdtObjectIdentity, ServiceBindingError> {
     let object_type = MetadataAdtObjectType::ServiceBinding;
     Ok(AdtObjectIdentity {
         object_type: AdtObjectFamily::Metadata(object_type),
-        object_uri: format!(
-            "{}/{}",
-            object_type.collection_path(),
-            name.to_ascii_lowercase().replace('/', "%2f")
-        ),
+        object_uri: object_type.object_uri(&name),
         name,
         source_uri: None,
     })

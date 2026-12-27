@@ -104,11 +104,7 @@ pub async fn run_generated_source(
         allow_temporary_package: true,
     };
 
-    let uri = format!(
-        "{}/{}",
-        EditableAdtObjectType::Class.collection_path(),
-        name.to_ascii_lowercase()
-    );
+    let uri = EditableAdtObjectType::Class.object_uri(&name);
     let write = AdtSourceReplacementRequest {
         object_type: EditableAdtObjectType::Class,
         name: name.clone(),

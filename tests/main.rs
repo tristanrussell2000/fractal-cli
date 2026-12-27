@@ -57,6 +57,8 @@ mod metadata_activation;
 mod metadata_create;
 #[path = "main/metadata_write.rs"]
 mod metadata_write;
+#[path = "main/object_address.rs"]
+mod object_address;
 #[path = "main/object_info.rs"]
 mod object_info;
 #[path = "main/object_usages.rs"]

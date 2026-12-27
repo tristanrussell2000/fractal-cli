@@ -104,11 +104,12 @@ pub async fn package_items(
     explicit_profile: Option<&str>,
     args: &PackageItemsArgs,
 ) -> Result<PackageItemsResultOutput, Reported> {
-    let kind = args
-        .kind
-        .as_deref()
-        .map(RepositoryKind::parse)
-        .transpose()?;
+    // `TTYP/DA` is matched exactly, `TTYP` as a kind.
+    let (kind, object_type) = match args.object_type.as_deref() {
+        Some(subtype) if subtype.contains('/') => (None, Some(subtype.to_owned())),
+        Some(kind) => (Some(RepositoryKind::parse(kind)?), None),
+        None => (None, None),
+    };
     let (profile_name, _profile, mut client) = connect(explicit_profile).await?;
     let result = get_package_items(
         &mut client,
@@ -116,7 +117,7 @@ pub async fn package_items(
         PackageItemsOptions {
             recursive: args.recursive,
             kind,
-            object_type: args.object_type.clone(),
+            object_type,
             name_substring: args.name_substring.clone(),
             offset: args.offset,
             limit: args.limit,
@@ -431,9 +432,7 @@ mod tests {
             "items",
             "ZAPP",
             "--recursive",
-            "--kind",
-            "clas",
-            "--object-type",
+            "--type",
             "CLAS/OC",
             "--name-substring",
             "TEST",
@@ -452,7 +451,6 @@ mod tests {
         };
         assert_eq!(args.name, "ZAPP");
         assert!(args.recursive);
-        assert_eq!(args.kind.as_deref(), Some("clas"));
         assert_eq!(args.object_type.as_deref(), Some("CLAS/OC"));
         assert_eq!(args.name_substring.as_deref(), Some("TEST"));
         assert_eq!(args.offset, 2);

@@ -278,8 +278,8 @@ mod tests {
             "fractal object show ZSAMPLE_STATUS",
             "fractal table data ZSAMPLE",
             "fractal table metadata ZSAMPLE",
-            "fractal binding show --name ZSAMPLE_UI_O4",
-            "fractal binding get --name ZSAMPLE_UI_O4 '$metadata'",
+            "fractal binding show ZSAMPLE_UI_O4",
+            "fractal binding get ZSAMPLE_UI_O4 '$metadata'",
             "fractal package items ZSAMPLE_PKG",
             "fractal query 'SELECT * FROM zsample'",
             // Reading the journal is not changing it.
@@ -353,8 +353,8 @@ mod tests {
     #[test]
     fn publishing_a_binding_is_asked_about_and_showing_it_is_not() {
         for command in [
-            "fractal binding publish --name ZSAMPLE_UI_O4",
-            "fractal binding unpublish --name ZSAMPLE_UI_O4",
+            "fractal binding publish ZSAMPLE_UI_O4",
+            "fractal binding unpublish ZSAMPLE_UI_O4",
             "fractal package create --name ZSAMPLE_PKG --description x --transport A4HK900123",
         ] {
             assert!(
@@ -363,7 +363,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            decide("fractal binding show --name ZSAMPLE_UI_O4", false),
+            decide("fractal binding show ZSAMPLE_UI_O4", false),
             HookDecision::NoOpinion
         ));
         // Deleting a package goes through the refused verb like any delete.

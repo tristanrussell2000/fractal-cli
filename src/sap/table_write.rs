@@ -1499,11 +1499,7 @@ async fn read_row(
 fn entry_object(table: &str) -> TableRef {
     TableRef {
         name: table.to_owned(),
-        uri: format!(
-            "{}/{}",
-            EditableAdtObjectType::Table.collection_path(),
-            table.to_ascii_lowercase()
-        ),
+        uri: EditableAdtObjectType::Table.object_uri(table),
     }
 }
 

@@ -278,7 +278,7 @@ async fn a_name_that_is_neither_reports_one_error_rather_than_a_bare_404() {
     assert_eq!(error.code(), "ddic_type_not_found");
     assert_eq!(
         error.suggested_command().as_deref(),
-        Some("fractal object search ZMISSING --kind DTEL")
+        Some("fractal object search ZMISSING --type DTEL")
     );
     server.verify().await;
 }

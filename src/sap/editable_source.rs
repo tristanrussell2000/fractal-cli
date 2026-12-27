@@ -8,7 +8,7 @@ use super::{
     adt_version::AdtVersion,
     class_include::ClassInclude,
     client::{SapClient, SapClientError},
-    repository_kind::{AdtObjectType, RepositoryKind},
+    repository_kind::{AdtObjectType, RepositoryKind, uri_under},
 };
 use crate::reportable_error::{Report, ReportableError};
 use crate::{
@@ -93,22 +93,16 @@ impl EditableAdtObjectType {
     /// object name; creation POSTs to the collection itself.
     #[must_use]
     pub const fn collection_path(self) -> &'static str {
-        self.base_path()
+        match self.repository_kind().collection_path() {
+            Some(path) => path,
+            None => unreachable!(),
+        }
     }
 
-    const fn base_path(self) -> &'static str {
-        match self {
-            Self::Class => "/sap/bc/adt/oo/classes",
-            Self::Interface => "/sap/bc/adt/oo/interfaces",
-            Self::Program => "/sap/bc/adt/programs/programs",
-            Self::DdlSource => "/sap/bc/adt/ddic/ddl/sources",
-            Self::Table => "/sap/bc/adt/ddic/tables",
-            Self::Structure => "/sap/bc/adt/ddic/structures",
-            Self::BehaviorDefinition => "/sap/bc/adt/bo/behaviordefinitions",
-            Self::ServiceDefinition => "/sap/bc/adt/ddic/srvd/sources",
-            Self::MetadataExtension => "/sap/bc/adt/ddic/ddlx/sources",
-            Self::AccessControl => "/sap/bc/adt/acm/dcl/sources",
-        }
+    /// The URI of the object named `name`.
+    #[must_use]
+    pub fn object_uri(self, name: &str) -> String {
+        uri_under(self.collection_path(), name)
     }
 }
 
@@ -537,8 +531,7 @@ pub(super) fn editable_source_identity(
     name: &str,
 ) -> Result<EditableAdtSourceIdentity, EditableAdtSourceTargetError> {
     let name = validate_object_name(name)?;
-    let path_name = name.to_ascii_lowercase().replace('/', "%2f");
-    let object_uri = format!("{}/{path_name}", object_type.base_path());
+    let object_uri = object_type.object_uri(&name);
     let source_uri = format!("{object_uri}{SOURCE_SUFFIX}");
     let include = (object_type == EditableAdtObjectType::Class).then_some(ClassInclude::Main);
     Ok(EditableAdtSourceIdentity {
@@ -681,7 +674,7 @@ mod tests {
         ];
 
         for (object_type, expected) in cases {
-            assert_eq!(object_type.base_path(), expected);
+            assert_eq!(object_type.collection_path(), expected);
         }
     }
 

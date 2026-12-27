@@ -31,7 +31,7 @@ use super::{
     adt_version::AdtVersion,
     client::{SapClient, SapClientError},
     ddic_fields::{DdicField, DdicFieldsError, DdicTableClass, read_field_list},
-    editable_source::validate_object_name,
+    editable_source::{EditableAdtObjectType, validate_object_name},
     find_child, find_non_empty_attribute,
     metadata_document::declared_version,
     table::{QueryOptions, run_query},
@@ -39,7 +39,6 @@ use super::{
 use crate::reportable_error::{Report, ReportableError};
 use crate::suggested_command;
 
-const STRUCTURE_COLLECTION: &str = "/sap/bc/adt/ddic/structures";
 /// The language a view's description is read in, matching the field texts.
 const VIEW_TEXT_LANGUAGE: &str = "E";
 
@@ -167,7 +166,7 @@ async fn read_document_header(
     name: &str,
     version: AdtVersion,
 ) -> Result<Header, DdicStructureError> {
-    let uri = structure_uri(name);
+    let uri = EditableAdtObjectType::Structure.object_uri(name);
     let xml = sap
         .get_text_with_query(&uri, &[("version", version.as_str())])
         .await?;
@@ -225,26 +224,4 @@ async fn read_view_header(sap: &mut SapClient, name: &str) -> Result<Header, Ddi
         package: cell("DEVCLASS"),
         ..Header::default()
     })
-}
-
-fn structure_uri(name: &str) -> String {
-    let path_name = name.to_ascii_lowercase().replace('/', "%2f");
-    format!("{STRUCTURE_COLLECTION}/{path_name}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn builds_uris_for_plain_and_namespaced_names() {
-        assert_eq!(
-            structure_uri("ZSAMPLE_RECORD_S"),
-            "/sap/bc/adt/ddic/structures/zsample_record_s"
-        );
-        assert_eq!(
-            structure_uri("/ACME/RECORD_S"),
-            "/sap/bc/adt/ddic/structures/%2facme%2frecord_s"
-        );
-    }
 }

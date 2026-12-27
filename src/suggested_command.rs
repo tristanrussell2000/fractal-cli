@@ -77,7 +77,17 @@ pub fn edit_check(object_type: &str, name: &str, version: &str) -> String {
 #[must_use]
 pub fn object_search(object_type: &str, name: &str) -> String {
     finish(&format!(
-        "fractal object search {name} --kind {object_type}"
+        "fractal object search {} --type {object_type}",
+        shell_word(name)
+    ))
+}
+
+/// Searches every type for names that start with `name`.
+#[must_use]
+pub fn object_search_any(name: &str) -> String {
+    finish(&format!(
+        "fractal object search {}",
+        shell_word(&format!("{name}*"))
     ))
 }
 
@@ -154,7 +164,7 @@ pub fn journal_list(object: Option<(&str, &str)>) -> String {
 /// Shows a service binding and whether each of its services is published.
 #[must_use]
 pub fn binding_show(name: &str) -> String {
-    finish(&format!("fractal binding show --name {name}"))
+    finish(&format!("fractal binding show {name}"))
 }
 
 /// Lists the objects in one package.
@@ -250,12 +260,12 @@ pub mod writes {
 
     #[must_use]
     pub fn binding_publish(name: &str) -> String {
-        finish(&format!("fractal binding publish --name {name}"))
+        finish(&format!("fractal binding publish {name}"))
     }
 
     #[must_use]
     pub fn binding_unpublish(name: &str) -> String {
-        finish(&format!("fractal binding unpublish --name {name}"))
+        finish(&format!("fractal binding unpublish {name}"))
     }
 
     /// Grants the profile a package pattern the caller fills in.
@@ -321,7 +331,7 @@ mod tests {
         );
         assert_eq!(
             object_search("INTF", "ZIF_MISSING"),
-            "fractal object search ZIF_MISSING --kind INTF"
+            "fractal object search ZIF_MISSING --type INTF"
         );
         assert_eq!(object_kinds(), "fractal object kinds");
         assert_eq!(
@@ -330,7 +340,7 @@ mod tests {
         );
         assert_eq!(
             binding_show("ZSAMPLE_UI_O4"),
-            "fractal binding show --name ZSAMPLE_UI_O4"
+            "fractal binding show ZSAMPLE_UI_O4"
         );
         assert_eq!(
             object_xml("/sap/bc/adt/ddic/domains/zdomain"),

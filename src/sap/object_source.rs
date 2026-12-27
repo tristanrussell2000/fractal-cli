@@ -7,9 +7,7 @@
 use thiserror::Error;
 
 use super::{
-    adt_object_uri::{
-        AdtObjectUriError, SOURCE_SUFFIX, validate_adt_object_uri, validate_source_object_uri,
-    },
+    adt_object_uri::{AdtObjectUriError, SOURCE_SUFFIX, validate_adt_object_uri},
     adt_response::{AdtResponseParseError, parse_adt_document},
     adt_version::AdtVersion,
     class_include::{ClassInclude, is_class_uri},
@@ -121,14 +119,15 @@ pub struct SourceTarget {
 ///
 /// # Errors
 ///
-/// Returns [`ObjectSourceError`] for a URI outside ADT, a doubled source
-/// suffix, a source-less kind, an include on a non-class, an unknown include,
+/// Returns [`ObjectSourceError`] for a URI outside ADT, a source-less kind, an include on a non-class, an unknown include,
 /// or an include that disagrees with the one in the URI.
 pub fn resolve_source_target(
     uri: &str,
     include: Option<ClassInclude>,
 ) -> Result<SourceTarget, ObjectSourceError> {
-    validate_source_object_uri(uri)?;
+    let uri = uri.trim_end_matches('/');
+    let uri = uri.strip_suffix(SOURCE_SUFFIX).unwrap_or(uri);
+    validate_adt_object_uri(uri)?;
     if let Some(kind) = no_source_kind(uri) {
         return Err(ObjectSourceError::NoSourceForKind {
             kind: kind.to_owned(),

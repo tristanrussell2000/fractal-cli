@@ -6,6 +6,7 @@ use thiserror::Error;
 use super::{
     client::SapClient,
     non_empty_attribute,
+    package_lifecycle::package_uri,
     repository_kind::{AdtObjectType, RepositoryKind},
 };
 use crate::reportable_error::{Report, ReportableError};
@@ -446,13 +447,7 @@ async fn contents_from_response(
     if !xml.trim().is_empty() {
         return parse_package_contents(xml, &package);
     }
-    let uri = format!(
-        "/sap/bc/adt/packages/{}",
-        package
-            .to_ascii_lowercase()
-            .replace('/', "%2f")
-            .replace('$', "%24")
-    );
+    let uri = package_uri(&package);
     match sap.get_text(&uri).await {
         Ok(_) => Ok(PackageContents {
             package,

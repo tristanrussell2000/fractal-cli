@@ -215,7 +215,7 @@ pub async fn get_ddic_type(
     let (object_type, xml) = match options.object_type {
         Some(object_type) => {
             supported_type(object_type)?;
-            let xml = read_layer(sap, &ddic_object_uri(object_type, &name), version).await?;
+            let xml = read_layer(sap, &object_type.object_uri(&name), version).await?;
             (object_type, xml)
         }
         None => detect_and_read(sap, &name, version).await?,
@@ -259,14 +259,14 @@ async fn detect_and_read(
     name: &str,
     version: AdtVersion,
 ) -> Result<(MetadataAdtObjectType, String), DdicTypeError> {
-    let element_uri = ddic_object_uri(MetadataAdtObjectType::DataElement, name);
+    let element_uri = MetadataAdtObjectType::DataElement.object_uri(name);
     match read_layer(sap, &element_uri, version).await {
         Ok(xml) => return Ok((MetadataAdtObjectType::DataElement, xml)),
         Err(error) if error.is_not_found() => {}
         Err(error) => return Err(error.into()),
     }
 
-    let domain_uri = ddic_object_uri(MetadataAdtObjectType::Domain, name);
+    let domain_uri = MetadataAdtObjectType::Domain.object_uri(name);
     match read_layer(sap, &domain_uri, version).await {
         Ok(xml) => Ok((MetadataAdtObjectType::Domain, xml)),
         Err(error) if error.is_not_found() => Err(DdicTypeError::NotFound(name.to_owned())),
@@ -280,7 +280,7 @@ async fn read_domain(
     data_element: &str,
     version: AdtVersion,
 ) -> Result<DomainInfo, DdicTypeError> {
-    let uri = ddic_object_uri(MetadataAdtObjectType::Domain, domain);
+    let uri = MetadataAdtObjectType::Domain.object_uri(domain);
     let xml = match read_layer(sap, &uri, version).await {
         Ok(xml) => xml,
         Err(error) if error.is_not_found() => {
@@ -305,13 +305,6 @@ async fn read_layer(
 ) -> Result<String, SapClientError> {
     sap.get_text_with_query(uri, &[("version", version.as_str())])
         .await
-}
-
-/// Builds the ADT URI for a DDIC name. Registered namespaces are percent-
-/// encoded so `/ACME/SAMPLE_TEXT` stays one path segment.
-fn ddic_object_uri(object_type: MetadataAdtObjectType, name: &str) -> String {
-    let path_name = name.to_ascii_lowercase().replace('/', "%2f");
-    format!("{}/{path_name}", object_type.collection_path())
 }
 
 fn parse_data_element(
@@ -341,7 +334,7 @@ fn parse_data_element(
     Ok(DdicTypeInfo {
         name: name.to_owned(),
         kind: MetadataAdtObjectType::DataElement.as_str(),
-        uri: ddic_object_uri(MetadataAdtObjectType::DataElement, name),
+        uri: MetadataAdtObjectType::DataElement.object_uri(name),
         requested_version: requested.as_str(),
         version: declared_version(root),
         description: find_non_empty_attribute(root, "description"),
@@ -390,7 +383,7 @@ fn parse_domain(xml: &str, name: &str) -> Result<DomainInfo, DdicTypeError> {
 
     Ok(DomainInfo {
         name: name.to_owned(),
-        uri: ddic_object_uri(MetadataAdtObjectType::Domain, name),
+        uri: MetadataAdtObjectType::Domain.object_uri(name),
         version: declared_version(root),
         description: find_non_empty_attribute(root, "description"),
         package: package_name(root),
@@ -604,14 +597,6 @@ mod tests {
         assert_eq!(
             info.domain.expect("has domain detail").fixed_values.len(),
             2
-        );
-    }
-
-    #[test]
-    fn registered_namespaces_stay_one_path_segment() {
-        assert_eq!(
-            ddic_object_uri(MetadataAdtObjectType::Domain, "/ACME/SAMPLE_TEXT"),
-            "/sap/bc/adt/ddic/domains/%2facme%2fsample_text"
         );
     }
 

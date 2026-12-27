@@ -117,13 +117,14 @@ async fn rejects_invalid_source_uris_before_http() {
 }
 
 #[tokio::test]
-async fn rejects_doubled_source_suffix_and_known_no_source_kinds() {
-    let doubled =
-        resolve_source_target("/sap/bc/adt/oo/classes/zcl_test/source/main", None).unwrap_err();
-    assert!(matches!(
-        doubled,
-        ObjectSourceError::Uri(AdtObjectUriError::DoubledSourceSuffix(_))
-    ));
+async fn takes_a_source_uri_as_its_object_and_refuses_known_no_source_kinds() {
+    let target =
+        resolve_source_target("/sap/bc/adt/programs/programs/zsample/source/main", None).unwrap();
+    assert_eq!(target.object_uri, "/sap/bc/adt/programs/programs/zsample");
+    assert_eq!(
+        target.source_uri,
+        "/sap/bc/adt/programs/programs/zsample/source/main"
+    );
 
     let domain = resolve_source_target("/sap/bc/adt/ddic/domains/zdomain", None).unwrap_err();
     assert!(matches!(domain, ObjectSourceError::NoSourceForKind { .. }));

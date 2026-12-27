@@ -32,6 +32,7 @@ use super::{
     find_child, find_non_empty_attribute,
     package::{PackageError, get_package_contents},
     package_authorization::{PackageAuthorizationError, authorize_known_package},
+    repository_kind::{RepositoryKind, uri_under},
     transport_check::is_transport_refusal,
 };
 use crate::config::EditPolicy;
@@ -39,7 +40,7 @@ use crate::pattern::glob_matches;
 use crate::reportable_error::{Report, ReportableError};
 use crate::suggested_command;
 
-const PACKAGES_PATH: &str = "/sap/bc/adt/packages";
+const PACKAGES_PATH: &str = RepositoryKind::Devc.collection_path().unwrap();
 const PACKAGES_MEDIA_TYPE: &str = "application/vnd.sap.adt.packages.v2+xml";
 const LOCAL_SOFTWARE_COMPONENT: &str = "LOCAL";
 /// SAP's own limit on a package name.
@@ -560,13 +561,8 @@ fn escape(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn package_uri(name: &str) -> String {
-    format!(
-        "{PACKAGES_PATH}/{}",
-        name.to_ascii_lowercase()
-            .replace('/', "%2f")
-            .replace('$', "%24")
-    )
+pub(super) fn package_uri(name: &str) -> String {
+    uri_under(PACKAGES_PATH, name)
 }
 
 fn is_local(name: &str) -> bool {

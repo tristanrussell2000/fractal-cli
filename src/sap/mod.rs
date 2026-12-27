@@ -23,6 +23,7 @@ pub mod message_class;
 pub mod metadata_activation;
 pub mod metadata_document;
 pub mod metadata_object;
+pub mod object_address;
 pub mod object_creation;
 pub mod object_deletion;
 pub mod object_family;

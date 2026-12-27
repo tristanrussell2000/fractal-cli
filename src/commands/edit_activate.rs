@@ -1,10 +1,9 @@
+use fractal::sap::object_address::{ObjectSpecError, parse_object_spec};
 use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use super::{
-    ObjectSpecError, connect, edit_object_identity::EditObjectIdentityOutput, parse_object_spec,
-};
+use super::{connect, edit_object_identity::EditObjectIdentityOutput};
 use crate::{
     cli::EditActivateArgs,
     output::{OutputFormat, print_json},

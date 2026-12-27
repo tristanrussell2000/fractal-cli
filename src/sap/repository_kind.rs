@@ -185,6 +185,19 @@ pub enum RepositoryKind {
     Other,
 }
 
+/// The URI of the object named `name` in an ADT collection. A namespace's
+/// slashes and a local package's `$` are encoded so the name stays one path
+/// segment.
+#[must_use]
+pub fn uri_under(collection: &str, name: &str) -> String {
+    let segment = name
+        .trim()
+        .to_ascii_lowercase()
+        .replace('/', "%2f")
+        .replace('$', "%24");
+    format!("{collection}/{segment}")
+}
+
 impl RepositoryKind {
     /// Parses a kind as Fractal writes it (`PROG`) or as ADT types an object
     /// (`PROG/P`), in any case. Every type a caller names is read here.
@@ -228,6 +241,41 @@ impl RepositoryKind {
             Self::Devc => "DEVC",
             Self::Other => "OTHER",
         }
+    }
+
+    /// The ADT collection whose URI plus the object name is the object's URI.
+    /// `None` where the name alone does not place the object: a function
+    /// module's group is in its URI, and an enhancement's subtype.
+    #[must_use]
+    pub const fn collection_path(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Clas => "/sap/bc/adt/oo/classes",
+            Self::Intf => "/sap/bc/adt/oo/interfaces",
+            Self::Prog => "/sap/bc/adt/programs/programs",
+            Self::Fugr => "/sap/bc/adt/functions/groups",
+            Self::Tabl => "/sap/bc/adt/ddic/tables",
+            Self::Stru => "/sap/bc/adt/ddic/structures",
+            Self::Ttyp => "/sap/bc/adt/ddic/tabletypes",
+            Self::Dtel => "/sap/bc/adt/ddic/dataelements",
+            Self::Doma => "/sap/bc/adt/ddic/domains",
+            Self::Ddls => "/sap/bc/adt/ddic/ddl/sources",
+            Self::Ddlx => "/sap/bc/adt/ddic/ddlx/sources",
+            Self::Dcls => "/sap/bc/adt/acm/dcl/sources",
+            Self::Srvd => "/sap/bc/adt/ddic/srvd/sources",
+            Self::Bdef => "/sap/bc/adt/bo/behaviordefinitions",
+            Self::Srvb => "/sap/bc/adt/businessservices/bindings",
+            // Not under `ddic/`, unlike its DDIC neighbours.
+            Self::Msag => "/sap/bc/adt/messageclass",
+            Self::Devc => "/sap/bc/adt/packages",
+            Self::View | Self::Func | Self::Enho | Self::Enhs | Self::Other => return None,
+        })
+    }
+
+    /// The URI of the object of this kind named `name`, where the kind has a
+    /// [`collection_path`](Self::collection_path).
+    #[must_use]
+    pub fn object_uri(self, name: &str) -> Option<String> {
+        Some(uri_under(self.collection_path()?, name))
     }
 
     /// The value of the repository search's `objectType` parameter that
@@ -317,6 +365,18 @@ impl RepositoryKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_stays_one_path_segment() {
+        assert_eq!(
+            uri_under("/sap/bc/adt/ddic/domains", "/ACME/SAMPLE_TEXT"),
+            "/sap/bc/adt/ddic/domains/%2facme%2fsample_text"
+        );
+        assert_eq!(
+            uri_under("/sap/bc/adt/packages", "$ZSAMPLE"),
+            "/sap/bc/adt/packages/%24zsample"
+        );
+    }
 
     #[test]
     fn parses_repository_kinds() {

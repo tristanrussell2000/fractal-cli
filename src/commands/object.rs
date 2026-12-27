@@ -8,6 +8,7 @@ use crate::output::{OutputFormat, print_json, print_raw};
 use crate::reported::Reported;
 use fractal::sap::{
     class_include::{ClassInclude, behavior_pool_note},
+    object_address::object_uri,
     object_search::{ObjectSearchOptions, search_objects},
     object_source::ByteRangeOptions,
     object_usages::get_object_usages,
@@ -152,7 +153,11 @@ pub async fn object_search(
     explicit_profile: Option<&str>,
     args: &SearchArgs,
 ) -> Result<ObjectSearchResultOutput, Reported> {
-    let kind = args.kind.as_deref().map(parse_search_kind).transpose()?;
+    let kind = args
+        .object_type
+        .as_deref()
+        .map(parse_search_kind)
+        .transpose()?;
     let (profile_name, profile, mut client) = connect(explicit_profile).await?;
     let explicit_patterns =
         (!args.package_patterns.is_empty()).then(|| args.package_patterns.clone());
@@ -238,14 +243,13 @@ pub async fn object_source(
     args: &SourceArgs,
 ) -> Result<ObjectSourceResultOutput, Reported> {
     let (profile_name, _profile, client) = connect(explicit_profile).await?;
+    let uri = object_uri(&client, &args.uri).await?;
     let version = args.version.into();
     if let Some(method) = &args.method {
-        return object_method_source(profile_name, &client, args, method, version).await;
+        return object_method_source(profile_name, &client, &uri, args, method, version).await;
     }
-    let target = fractal::sap::object_source::resolve_source_target(
-        &args.uri,
-        args.include.map(Into::into),
-    )?;
+    let target =
+        fractal::sap::object_source::resolve_source_target(&uri, args.include.map(Into::into))?;
     let result = fractal::sap::object_source::get_source(
         &client,
         &target,
@@ -296,9 +300,10 @@ pub async fn object_xml(
     args: &XmlArgs,
 ) -> Result<ObjectXmlResultOutput, Reported> {
     let (profile_name, _profile, mut client) = connect(explicit_profile).await?;
+    let uri = object_uri(&client, &args.uri).await?;
     let result = fractal::sap::object_source::get_xml(
         &mut client,
-        &args.uri,
+        &uri,
         args.version.into(),
         ByteRangeOptions {
             offset: args.offset,
@@ -310,7 +315,7 @@ pub async fn object_xml(
     Ok(ObjectXmlResultOutput {
         ok: true,
         profile: profile_name,
-        uri: args.uri.clone(),
+        uri,
         requested_version: version_name(args.version),
         version: result.declared_version,
         sha256: result.sha256,
@@ -323,7 +328,8 @@ pub async fn object_info(
     args: &UriArgs,
 ) -> Result<ObjectInfoResultOutput, Reported> {
     let (profile_name, _profile, mut client) = connect(explicit_profile).await?;
-    let result = fractal::sap::object_info::get_object_info(&mut client, &args.uri).await?;
+    let uri = object_uri(&client, &args.uri).await?;
+    let result = fractal::sap::object_info::get_object_info(&mut client, &uri).await?;
 
     Ok(ObjectInfoResultOutput {
         ok: true,
@@ -338,7 +344,8 @@ pub async fn object_usages(
     args: &UsagesArgs,
 ) -> Result<ObjectUsagesResultOutput, Reported> {
     let (profile_name, _profile, mut client) = connect(explicit_profile).await?;
-    let references = get_object_usages(&mut client, &args.uri).await?;
+    let uri = object_uri(&client, &args.uri).await?;
+    let references = get_object_usages(&mut client, &uri).await?;
     let total = references.len();
     let direct_results = references
         .iter()
@@ -356,7 +363,7 @@ pub async fn object_usages(
     Ok(ObjectUsagesResultOutput {
         ok: true,
         profile: profile_name,
-        uri: args.uri.clone(),
+        uri,
         direct_results_only: args.direct_results,
         total,
         direct_results,
@@ -543,13 +550,14 @@ pub fn print_object_info(result: &ObjectInfoResultOutput, output: OutputFormat) 
 async fn object_method_source(
     profile: String,
     client: &fractal::sap::client::SapClient,
+    uri: &str,
     args: &SourceArgs,
     method: &str,
     version: fractal::sap::adt_version::AdtVersion,
 ) -> Result<ObjectSourceResultOutput, Reported> {
     use fractal::sap::{object_source, outline};
 
-    let object = object_source::resolve_source_target(&args.uri, None)?;
+    let object = object_source::resolve_source_target(uri, None)?;
     let outline = outline::get_outline(client, &object.object_uri, version).await?;
     let range = outline::method_lines(&outline, method)?;
     let target = object_source::resolve_source_target(
@@ -696,7 +704,7 @@ mod tests {
             "object",
             "search",
             "VERSION",
-            "--kind",
+            "--type",
             "clas",
             "--package-pattern",
             "ZAPP*",
@@ -716,7 +724,7 @@ mod tests {
             panic!("expected object search command");
         };
         assert_eq!(args.query, "VERSION");
-        assert_eq!(args.kind.as_deref(), Some("clas"));
+        assert_eq!(args.object_type.as_deref(), Some("clas"));
         assert_eq!(args.package_patterns, vec!["ZAPP*", "YLIB*"]);
         assert_eq!(args.offset, 2);
         assert_eq!(args.limit, 5);
@@ -940,11 +948,6 @@ mod tests {
             fractal::sap::object_source::ObjectSourceError::Uri(
                 fractal::sap::adt_object_uri::AdtObjectUriError::NotAnAdtUri("bad".to_owned()),
             ),
-            fractal::sap::object_source::ObjectSourceError::Uri(
-                fractal::sap::adt_object_uri::AdtObjectUriError::DoubledSourceSuffix(
-                    "/source/main".to_owned(),
-                ),
-            ),
             fractal::sap::object_source::ObjectSourceError::NoSourceForKind {
                 kind: "DOMA".to_owned(),
                 uri: "/sap/bc/adt/ddic/domains/zdomain".to_owned(),
@@ -960,7 +963,7 @@ mod tests {
     fn maps_search_results_and_preserves_pagination_and_cap_warning() {
         let args = SearchArgs {
             query: "VERSION".to_owned(),
-            kind: Some("CLAS".to_owned()),
+            object_type: Some("CLAS".to_owned()),
             package_patterns: vec![],
             offset: 10,
             limit: 2,

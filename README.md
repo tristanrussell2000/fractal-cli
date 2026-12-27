@@ -210,14 +210,18 @@ explanation. `fractal dump show --latest` reads your newest one: the runtime err
 and line it stopped at, the error analysis and the call stack. `fractal dump list` lists your
 dumps from the last 24 hours, each with the command that reads it.
 
-In a large class, `fractal object outline <URI>` lists the types, attributes, methods and local
-classes with the lines each is declared and implemented at, and `fractal object source <URI>
+The `object` commands take the object as its ADT URI, as `TYPE:NAME` such as `CLAS:ZCL_SAMPLE`, or
+by its name alone, which Fractal looks up (a function module too, since its group is in the URI);
+a name two objects share is refused with both listed.
+
+In a large class, `fractal object outline <OBJECT>` lists the types, attributes, methods and local
+classes with the lines each is declared and implemented at, and `fractal object source <OBJECT>
 --method NAME` reads just that method (`LCL_Y=>NAME` for a local class's), numbered with the
-lines of its source. `fractal object definition <URI> --line 38 --symbol sum_of` says where a
+lines of its source. `fractal object definition <OBJECT> --line 38 --symbol sum_of` says where a
 name used on that line is declared, and `--implementation` where it is implemented.
 
-`fractal object versions <URI>` lists an object's versions with the request, its description and
-the author of each; `fractal object version <URI> 00005 --diff active` shows what changed since.
+`fractal object versions <OBJECT>` lists an object's versions with the request, its description and
+the author of each; `fractal object version <OBJECT> 00005 --diff active` shows what changed since.
 SAP writes a version when a transport is released or imported, so an object still in development
 has only `active` and, when something is staged, `inactive`.
 
@@ -265,11 +269,11 @@ fractal edit read --type CLAS --name ZCL_SAMPLE --raw > zcl_sample.abap
 fractal edit set --type CLAS --name ZCL_SAMPLE --source-file zcl_sample.abap
 ```
 
-An activated service binding is not yet a service. `fractal binding publish --name <SRVB>`
+An activated service binding is not yet a service. `fractal binding publish <SRVB>`
 registers it with the gateway, as OData V2 or V4 according to the binding, and confirms it by
 reading the registration back; `binding unpublish` reverses it, and `binding show` reports the
 service URL and entity sets. SAP refuses to delete a published binding, so unpublish first.
-`fractal binding get --name <SRVB> 'Items?$top=5'` reads from the published service: you write
+`fractal binding get <SRVB> 'Items?$top=5'` reads from the published service: you write
 the part of the URL after the service root, as in `/IWFND/GW_CLIENT`, and Fractal supplies the
 root. It is GET-only and works on any binding, not just your namespaces.
 

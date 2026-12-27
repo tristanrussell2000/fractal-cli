@@ -758,11 +758,11 @@ mod tests {
             error
                 .hint()
                 .unwrap()
-                .contains("fractal binding unpublish --name ZSAMPLE_UI_O4")
+                .contains("fractal binding unpublish ZSAMPLE_UI_O4")
         );
         assert_eq!(
             error.suggested_command().as_deref(),
-            Some("fractal binding show --name ZSAMPLE_UI_O4")
+            Some("fractal binding show ZSAMPLE_UI_O4")
         );
     }
 

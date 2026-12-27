@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use super::{connect, parse_object_spec};
+use super::connect;
 use crate::{
     cli::{DurationArg, RiskArg, TestArgs},
     output::{OutputFormat, print_json},
@@ -15,6 +15,7 @@ use fractal::sap::abap_unit::{
     MethodAlert, RiskLevel, ScopedAlert, TestDuration, UnitAlert, UnitRunRequest, UnitRunSummary,
     UnitTarget, UnitTargetType, run_unit_tests,
 };
+use fractal::sap::object_address::parse_object_spec;
 
 #[derive(Debug, thiserror::Error)]
 #[error("unknown test target type '{0}'")]

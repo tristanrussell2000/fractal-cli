@@ -9,8 +9,8 @@ use crate::{
     reported::Reported,
 };
 use fractal::sap::{
-    adt_object_uri::validate_adt_object_uri,
     class_include::ClassInclude,
+    object_address::object_uri,
     versions::{Version, find_version, list_versions, read_version, unified_diff},
 };
 
@@ -47,19 +47,13 @@ pub struct VersionOutput {
     content: String,
 }
 
-fn object_uri(uri: &str) -> Result<String, Reported> {
-    let uri = uri.trim().trim_end_matches('/');
-    validate_adt_object_uri(uri)?;
-    Ok(uri.trim_end_matches("/source/main").to_owned())
-}
-
 pub async fn object_versions(
     explicit_profile: Option<&str>,
     args: &VersionsArgs,
 ) -> Result<VersionsOutput, Reported> {
-    let uri = object_uri(&args.uri)?;
-    let include: Option<ClassInclude> = args.include.map(Into::into);
     let (profile_name, _profile, client) = connect(explicit_profile).await?;
+    let uri = object_uri(&client, &args.uri).await?;
+    let include: Option<ClassInclude> = args.include.map(Into::into);
     let versions = list_versions(&client, &uri, include).await?;
     let history = versions
         .iter()
@@ -83,9 +77,9 @@ pub async fn object_version(
     explicit_profile: Option<&str>,
     args: &VersionArgs,
 ) -> Result<VersionOutput, Reported> {
-    let uri = object_uri(&args.uri)?;
-    let include: Option<ClassInclude> = args.include.map(Into::into);
     let (profile_name, _profile, client) = connect(explicit_profile).await?;
+    let uri = object_uri(&client, &args.uri).await?;
+    let include: Option<ClassInclude> = args.include.map(Into::into);
     let versions = list_versions(&client, &uri, include).await?;
     let version = find_version(&versions, &uri, &args.version)?.clone();
     let content = read_version(&client, &version).await?;
@@ -191,23 +185,5 @@ pub fn print_object_version(result: &VersionOutput, output: OutputFormat) {
     out!("{}", result.content);
     if !result.content.ends_with('\n') {
         outln!();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_source_uri_is_taken_as_its_object() {
-        assert_eq!(
-            object_uri("/sap/bc/adt/programs/programs/zsample/source/main").unwrap(),
-            "/sap/bc/adt/programs/programs/zsample"
-        );
-        assert_eq!(
-            object_uri("/sap/bc/adt/oo/classes/zsample/").unwrap(),
-            "/sap/bc/adt/oo/classes/zsample"
-        );
-        assert!(object_uri("zsample").is_err());
     }
 }

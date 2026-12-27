@@ -2,13 +2,14 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use super::{connect, parse_object_spec};
+use super::connect;
 use crate::{
     cli::AtcArgs,
     output::{OutputFormat, print_json},
     reported::Reported,
 };
 use fractal::sap::atc::{AtcRequest, AtcSummary, AtcTarget, run_atc};
+use fractal::sap::object_address::parse_object_spec;
 
 #[derive(Debug, Serialize)]
 pub struct AtcOutput {

@@ -20,6 +20,18 @@
 
 ### Changed
 
+- **The `object` commands take a name or `TYPE:NAME` wherever they took a URI**: `source`, `xml`,
+  `info`, `outline`, `definition`, `versions`, `version` and `usages`. `TYPE:NAME` is built from
+  the type's ADT path with no request, as `edit`, `atc` and `test` already did. A bare name, or a
+  function module (its group is in the path), is looked up in any package. A name several objects
+  share is refused as `object_name_ambiguous` with each one as `TYPE:NAME`; one nothing has is
+  `object_not_found`.
+- **A URI ending in `/source/main` is taken as its object.** The `doubled_source_suffix` error is
+  gone.
+- **`binding show`, `get`, `publish` and `unpublish` take the binding name positionally**:
+  `fractal binding show ZSAMPLE_UI_O4`. `--name` is gone.
+- **`--type` replaces `--kind` on `object search` and `package items`**, as on every other command.
+  On `package items` it also takes SAP's subtype such as `TTYP/DA`, replacing `--object-type`.
 - **`query` and `table data` return each row as an object with its numbers as numbers.** In JSON,
   `{"MANDT": "100", "N": 269}` replaces `["100", "269 "]`. Integers and floats are JSON numbers.
   Decimals stay text, because JSON readers round long ones, but without SAP's padding and with the

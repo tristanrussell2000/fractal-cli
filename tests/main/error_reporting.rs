@@ -280,7 +280,7 @@ fn contract() -> Vec<Expectation> {
             status: Some(404),
             message_contains: "Object not found",
             has_hint: true,
-            suggested_command: Some("fractal object search ZIF_MISSING --kind INTF"),
+            suggested_command: Some("fractal object search ZIF_MISSING --type INTF"),
         },
         Expectation {
             error: Box::new(EditableAdtSourceTargetError::UnsupportedObjectType(
@@ -411,7 +411,7 @@ fn contract() -> Vec<Expectation> {
             status: None,
             message_contains: "0001, 0002",
             has_hint: true,
-            suggested_command: Some("fractal binding show --name ZSAMPLE_UI_O4"),
+            suggested_command: Some("fractal binding show ZSAMPLE_UI_O4"),
         },
         Expectation {
             error: Box::new(ServiceBindingError::Refused {
@@ -427,7 +427,7 @@ fn contract() -> Vec<Expectation> {
             status: None,
             message_contains: "Un-publish failed",
             has_hint: true,
-            suggested_command: Some("fractal binding show --name ZSAMPLE_UI_O4"),
+            suggested_command: Some("fractal binding show ZSAMPLE_UI_O4"),
         },
         Expectation {
             error: Box::new(ServiceBindingError::Unverified {
@@ -439,7 +439,7 @@ fn contract() -> Vec<Expectation> {
             status: None,
             message_contains: "still unpublished",
             has_hint: true,
-            suggested_command: Some("fractal binding show --name ZSAMPLE_UI_O4"),
+            suggested_command: Some("fractal binding show ZSAMPLE_UI_O4"),
         },
         Expectation {
             error: Box::new(ServiceBindingError::NotPublished {
@@ -450,7 +450,7 @@ fn contract() -> Vec<Expectation> {
             message_contains: "not published",
             has_hint: true,
             // Publishing mutates, so it is named in the hint only.
-            suggested_command: Some("fractal binding show --name ZSAMPLE_UI_O4"),
+            suggested_command: Some("fractal binding show ZSAMPLE_UI_O4"),
         },
         Expectation {
             error: Box::new(ServiceBindingError::PathInvalid {
@@ -478,7 +478,7 @@ fn contract() -> Vec<Expectation> {
             status: Some(404),
             message_contains: "/0001/Nope",
             has_hint: true,
-            suggested_command: Some("fractal binding show --name ZSAMPLE_UI_O4"),
+            suggested_command: Some("fractal binding show ZSAMPLE_UI_O4"),
         },
         Expectation {
             error: Box::new(PackageLifecycleError::NotEmpty {

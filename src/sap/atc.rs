@@ -62,32 +62,26 @@ impl AtcTarget {
         let kind = RepositoryKind::parse(object_type)
             .map_err(|_| AtcError::UnsupportedType(object_type.to_owned()))?;
         let name = name.trim().to_ascii_uppercase();
-        let collection = match kind {
-            RepositoryKind::Devc => Some("/sap/bc/adt/packages"),
-            RepositoryKind::Fugr => Some("/sap/bc/adt/functions/groups"),
-            _ => None,
-        };
-        let uri = if let Some(collection) = collection {
-            if name.is_empty()
-                || !name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '$'))
-            {
-                return Err(AtcError::InvalidName(name));
+        let uri = match kind {
+            RepositoryKind::Devc | RepositoryKind::Fugr => {
+                if name.is_empty()
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '$'))
+                {
+                    return Err(AtcError::InvalidName(name));
+                }
+                kind.object_uri(&name)
             }
-            format!(
-                "{collection}/{}",
-                name.to_ascii_lowercase()
-                    .replace('/', "%2f")
-                    .replace('$', "%24")
-            )
-        } else {
-            let editable = EditableAdtObjectType::try_from(kind)
-                .map_err(|_| AtcError::UnsupportedType(object_type.to_owned()))?;
-            editable_source_identity(editable, &name)
-                .map_err(|_| AtcError::InvalidName(name.clone()))?
-                .object_uri
-        };
+            _ => EditableAdtObjectType::try_from(kind)
+                .ok()
+                .map(|editable| {
+                    editable_source_identity(editable, &name).map(|identity| identity.object_uri)
+                })
+                .transpose()
+                .map_err(|_| AtcError::InvalidName(name.clone()))?,
+        }
+        .ok_or_else(|| AtcError::UnsupportedType(object_type.to_owned()))?;
         Ok(Self {
             object_type: kind,
             name,

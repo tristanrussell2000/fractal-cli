@@ -151,6 +151,46 @@ async fn fetch_search_responses(
     .await
 }
 
+/// The objects named exactly `name`, in any package, each with its kind and
+/// URI. Hits that are not repository objects, such as customizing entries, are
+/// left out.
+///
+/// # Errors
+///
+/// Returns [`ObjectSearchError`] when the search fails or cannot be parsed.
+pub async fn find_by_name(
+    sap: &SapClient,
+    name: &str,
+    kind: Option<RepositoryKind>,
+) -> Result<Vec<(RepositoryKind, String)>, ObjectSearchError> {
+    let name = name.trim().to_ascii_uppercase();
+    if name.is_empty() {
+        return Err(ObjectSearchError::InvalidQuery(
+            "an object name is required".to_owned(),
+        ));
+    }
+    let object_type = kind.and_then(RepositoryKind::search_object_type);
+    let response = fetch_search_responses(sap, std::slice::from_ref(&name), object_type)
+        .await
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| Ok(String::new()))?;
+    let mut found: Vec<(RepositoryKind, String)> = Vec::new();
+    for hit in parse_object_references(&response)? {
+        let hit_kind = hit.object_type.kind();
+        let Some(uri) = hit.uri else { continue };
+        if hit.name.eq_ignore_ascii_case(&name)
+            && hit_kind != RepositoryKind::Other
+            && hit.object_type.as_str() != "STOB/DO"
+            && kind.is_none_or(|kind| kind == hit_kind)
+            && !found.iter().any(|(_, known)| *known == uri)
+        {
+            found.push((hit_kind, uri));
+        }
+    }
+    Ok(found)
+}
+
 fn aggregate_search_results(
     responses: Vec<Result<String, SapClientError>>,
     patterns: &[String],

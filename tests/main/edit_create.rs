@@ -286,7 +286,7 @@ async fn a_rejected_creation_is_reported_without_a_read_back() {
     assert!(error.hint().unwrap().contains("fractal edit set"));
     assert_eq!(
         error.suggested_command().as_deref(),
-        Some("fractal object search ZSAMPLE --kind PROG")
+        Some("fractal object search ZSAMPLE --type PROG")
     );
     // Only discovery and the failed create; nothing was read back.
     assert_eq!(server.received_requests().await.unwrap().len(), 2);

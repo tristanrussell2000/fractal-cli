@@ -13,6 +13,7 @@ use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::{
     adt_version::AdtVersion,
     client::SapClient,
+    object_address::object_uri,
     object_source::{ByteRangeOptions, get_source, resolve_source_target},
     outline::{
         Definition, LineRange, Outline, OutlineElement, find_definition, get_outline, symbol_column,
@@ -92,8 +93,8 @@ pub async fn object_outline(
     explicit_profile: Option<&str>,
     args: &OutlineArgs,
 ) -> Result<OutlineOutput, Reported> {
-    let object = resolve_source_target(&args.uri, None)?;
     let (profile_name, _profile, client) = connect(explicit_profile).await?;
+    let object = resolve_source_target(&object_uri(&client, &args.uri).await?, None)?;
     let version = args.version.into();
     let outline = get_outline(&client, &object.object_uri, version).await?;
     Ok(OutlineOutput {
@@ -109,8 +110,11 @@ pub async fn object_definition(
     explicit_profile: Option<&str>,
     args: &DefinitionArgs,
 ) -> Result<DefinitionOutput, Reported> {
-    let target = resolve_source_target(&args.uri, args.include.map(Into::into))?;
     let (profile_name, _profile, mut client) = connect(explicit_profile).await?;
+    let target = resolve_source_target(
+        &object_uri(&client, &args.uri).await?,
+        args.include.map(Into::into),
+    )?;
     let version = args.version.into();
     let source = get_source(&client, &target, version, ByteRangeOptions::default())
         .await?

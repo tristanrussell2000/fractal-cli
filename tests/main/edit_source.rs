@@ -176,7 +176,7 @@ async fn preserves_sap_errors_from_the_source_request() {
     // rather than repeating the read that just failed.
     assert_eq!(
         error.suggested_command().as_deref(),
-        Some("fractal object search ZIF_MISSING --kind INTF")
+        Some("fractal object search ZIF_MISSING --type INTF")
     );
     assert_eq!(error.code(), "not_found");
     assert_eq!(error.status(), Some(404));

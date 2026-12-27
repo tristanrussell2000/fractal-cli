@@ -345,10 +345,10 @@ pub enum BindingCommand {
     /// Single-quote it so the shell leaves `$` alone. Any binding can be read,
     /// not only one in the customer namespaces.
     ///
-    ///     fractal binding get --name ZSAMPLE_UI_O4 '$metadata'
-    ///     fractal binding get --name ZSAMPLE_UI_O4 'Items?$top=5&$count=true'
-    ///     fractal binding get --name ZSAMPLE_UI_O4 "Items('A1')?\$expand=_Child"
-    ///     fractal binding get --name ZSAMPLE_UI_O2 'Items?$top=5&$format=json'
+    ///     fractal binding get ZSAMPLE_UI_O4 '$metadata'
+    ///     fractal binding get ZSAMPLE_UI_O4 'Items?$top=5&$count=true'
+    ///     fractal binding get ZSAMPLE_UI_O4 "Items('A1')?\$expand=_Child"
+    ///     fractal binding get ZSAMPLE_UI_O2 'Items?$top=5&$format=json'
     ///
     /// OData V2 answers Atom XML unless the path asks for `$format=json`; V4
     /// answers JSON. Reads go through the service, so its access control
@@ -360,7 +360,6 @@ pub enum BindingCommand {
 #[derive(Debug, Args)]
 pub struct BindingGetArgs {
     /// Service binding name.
-    #[arg(long)]
     pub(crate) name: String,
     /// Service version to read, such as 0001. Needed only when the binding
     /// has more than one.
@@ -375,14 +374,12 @@ pub struct BindingGetArgs {
 #[derive(Debug, Args)]
 pub struct BindingShowArgs {
     /// Service binding name.
-    #[arg(long)]
     pub(crate) name: String,
 }
 
 #[derive(Debug, Args)]
 pub struct BindingPublishArgs {
     /// Service binding name.
-    #[arg(long)]
     pub(crate) name: String,
     /// Service version to act on, such as 0001. Needed only when the binding
     /// has more than one.
@@ -732,19 +729,19 @@ pub struct PackageCreateArgs {
 pub enum ObjectCommand {
     /// Search for repository objects by name.
     Search(SearchArgs),
-    /// Read source for an ADT object URI.
+    /// Read an object's source.
     ///
     /// Reads the active version by default. A read that names no version is
     /// served the inactive one whenever it exists, which is why this always
     /// names one.
     Source(SourceArgs),
-    /// Read metadata XML for an ADT object URI.
+    /// Read an object's metadata XML.
     ///
     /// Reads the active version by default and reports which version arrived,
     /// which is not always the one requested: SAP serves the other layer rather
     /// than refusing when the requested one does not exist.
     Xml(XmlArgs),
-    /// Read the authoritative short description for an ADT object URI.
+    /// Read an object's authoritative short description.
     Info(UriArgs),
     /// Show one data element, domain, structure, table, view or CDS entity by
     /// name.
@@ -769,7 +766,7 @@ pub enum ObjectCommand {
     /// List a class's or interface's types, constants, attributes, methods
     /// and local classes, with the lines each is declared and implemented at.
     ///
-    /// Read one method with `object source <URI> --method NAME`.
+    /// Read one method with `object source <OBJECT> --method NAME`.
     Outline(OutlineArgs),
     /// Find where a name used in a source is declared.
     ///
@@ -795,7 +792,7 @@ pub enum ObjectCommand {
     /// The diff is unified, as `git diff` prints it, and ignores line endings.
     #[command(verbatim_doc_comment)]
     Version(VersionArgs),
-    /// Find objects that reference an ADT object URI (where-used).
+    /// Find objects that reference an object (where-used).
     Usages(UsagesArgs),
     /// List known repository kinds with plain-text descriptions.
     Kinds,
@@ -1317,11 +1314,9 @@ pub struct PackageItemsArgs {
     /// Include objects from subpackages.
     #[arg(long)]
     pub(crate) recursive: bool,
-    /// Restrict results to a repository kind, such as CLAS or PROG.
-    #[arg(long)]
-    pub(crate) kind: Option<String>,
-    /// Restrict results to a raw SAP ADT object type, such as TTYP/DA.
-    #[arg(long = "object-type")]
+    /// Restrict results to one type: CLAS or PROG, or SAP's subtype such as
+    /// TTYP/DA.
+    #[arg(long = "type")]
     pub(crate) object_type: Option<String>,
     /// Case-insensitive substring match against object names.
     #[arg(long)]
@@ -1344,9 +1339,9 @@ pub struct NameArgs {
 pub struct SearchArgs {
     /// Name substring or SAP-style pattern.
     pub(crate) query: String,
-    /// Restrict results to a repository kind, such as CLAS or PROG.
-    #[arg(long)]
-    pub(crate) kind: Option<String>,
+    /// Restrict results to one type, such as CLAS or PROG.
+    #[arg(long = "type")]
+    pub(crate) object_type: Option<String>,
     /// Restrict results to matching package/name globs. Repeat for multiple patterns.
     #[arg(long = "package-pattern")]
     pub(crate) package_patterns: Vec<String>,
@@ -1360,8 +1355,8 @@ pub struct SearchArgs {
 
 #[derive(Debug, Args)]
 pub struct SourceArgs {
-    /// ADT object URI, without a source suffix. A class include's own URI
-    /// (`…/includes/<name>`) is also accepted.
+    /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name. A
+    /// class include's own URI (`…/includes/<name>`) is also accepted.
     pub(crate) uri: String,
     /// Which of a class's source streams to read. Classes only; defaults to
     /// the global class.
@@ -1390,7 +1385,7 @@ pub struct SourceArgs {
 
 #[derive(Debug, Args)]
 pub struct VersionsArgs {
-    /// ADT object URI.
+    /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name.
     pub(crate) uri: String,
     /// Which of a class's source streams; each has its own history.
     /// Defaults to the global class.
@@ -1400,7 +1395,7 @@ pub struct VersionsArgs {
 
 #[derive(Debug, Args)]
 pub struct VersionArgs {
-    /// ADT object URI.
+    /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name.
     pub(crate) uri: String,
     /// A version number from `object versions`, or `active` or `inactive`.
     pub(crate) version: String,
@@ -1415,7 +1410,7 @@ pub struct VersionArgs {
 
 #[derive(Debug, Args)]
 pub struct OutlineArgs {
-    /// ADT URI of a class or interface.
+    /// The class or interface: its ADT URI, TYPE:NAME, or its name.
     pub(crate) uri: String,
     /// Stored version to outline.
     #[arg(long, value_enum, default_value = "active")]
@@ -1424,7 +1419,8 @@ pub struct OutlineArgs {
 
 #[derive(Debug, Args)]
 pub struct DefinitionArgs {
-    /// ADT URI of the object whose source holds the name.
+    /// The object whose source holds the name: its ADT URI, TYPE:NAME, or
+    /// its name.
     pub(crate) uri: String,
     /// Line the name is on, counted from 1.
     #[arg(long)]
@@ -1455,7 +1451,7 @@ pub struct DefinitionArgs {
 
 #[derive(Debug, Args)]
 pub struct XmlArgs {
-    /// ADT object URI.
+    /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name.
     pub(crate) uri: String,
     /// Stored version to read. Pass `inactive` when reading a document in order
     /// to edit it: that is the version `edit set-xml` compares its
@@ -1476,7 +1472,7 @@ pub struct XmlArgs {
 
 #[derive(Debug, Args)]
 pub struct UsagesArgs {
-    /// ADT object URI.
+    /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name.
     pub(crate) uri: String,
     /// Only include direct usage hits; omit hierarchy/context rows (containing
     /// object, method, package) that SAP also reports.
@@ -1486,7 +1482,7 @@ pub struct UsagesArgs {
 
 #[derive(Debug, Args)]
 pub struct UriArgs {
-    /// ADT object URI.
+    /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name.
     pub(crate) uri: String,
 }
 
@@ -1510,6 +1506,7 @@ mod tests {
             suggested_command::edit_check("PROG", "ZSAMPLE", "inactive"),
             suggested_command::object_kinds(),
             suggested_command::object_search("INTF", "ZIF_SAMPLE"),
+            suggested_command::object_search_any("ZIF_SAMPLE"),
             suggested_command::object_xml("/sap/bc/adt/ddic/domains/zdomain"),
             suggested_command::table_metadata("ZDEMO_EVENT_LOG"),
             suggested_command::edit_read("CLAS", "ZCL_SAMPLE", Some("implementations"), "inactive"),
@@ -1581,7 +1578,7 @@ mod tests {
             panic!("expected object search");
         };
         assert_eq!(args.query, "ZIF_SAMPLE");
-        assert_eq!(args.kind.as_deref(), Some("INTF"));
+        assert_eq!(args.object_type.as_deref(), Some("INTF"));
 
         let cli =
             Cli::try_parse_from(suggested_command::table_metadata("ZDEMO").split(' ')).unwrap();
