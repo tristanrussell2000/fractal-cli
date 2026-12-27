@@ -17,7 +17,7 @@ use super::staged_work::{
 };
 use crate::config::EditPolicy;
 use crate::journal::recorder::Journal;
-use crate::sap::metadata_document::strip_navigation_links;
+use crate::sap::metadata_document::{same_document, strip_navigation_links};
 use crate::source_change::{SourceChangePlanError, verify_expected_sha256};
 use thiserror::Error;
 
@@ -227,6 +227,8 @@ pub enum MetadataObjectWriteError {
     Stale(#[from] SourceChangePlanError),
     #[error("the replacement document is empty")]
     BlankDocument,
+    #[error("the document is the one SAP already holds")]
+    NoChanges,
     #[error("ADT edit session failed while writing: {0}")]
     Session(#[from] AdtEditSessionError),
     #[error("the ADT write request failed: {source}")]
@@ -278,6 +280,9 @@ impl ReportableError for MetadataObjectWriteError {
             Self::BlankDocument => Report::new("blank_xml_document").with_hint(
                 "Pass the object's complete XML document; this replaces it rather than patching it.",
             ),
+            Self::NoChanges => Report::new("edit_xml_no_change").with_hint(
+                "Nothing was written. Only the change time, author and version differ, if anything does, and SAP sets those itself.",
+            ),
             Self::Session(error) if error.is_transport_refusal() => error.report(),
             Self::Session(error) => error.report().with_code("edit_xml_lock_failed"),
             Self::Write { source, refusal } => {
@@ -286,8 +291,10 @@ impl ReportableError for MetadataObjectWriteError {
                 } else {
                     "edit_xml_write_failed"
                 });
-                TransportRefusal::explain(refusal.as_deref(), cause)
-                    .led_by("The object was not changed.")
+                source.unless_answer_lost(
+                    TransportRefusal::explain(refusal.as_deref(), cause),
+                    "The object was not changed.",
+                )
             }
             Self::DescriptionMissing(source) => source
                 .report()
@@ -616,8 +623,8 @@ pub struct MetadataObjectWriteRequest<'a> {
 ///
 /// # Errors
 ///
-/// Returns [`MetadataObjectWriteError`] for validation, a blank document, a
-/// failed lock, a rejected write, or a document that cannot be read back
+/// Returns [`MetadataObjectWriteError`] for validation, a blank or unchanged
+/// document, a failed lock, a rejected write, or a document that cannot be read back
 /// afterwards.
 pub async fn write_metadata_object(
     sap: &mut SapClient,
@@ -682,6 +689,9 @@ pub async fn write_metadata_object(
             // the guard refuse writes over edits nobody made.
             let before = strip_navigation_links(&before);
             verify_expected_sha256(expected_sha256, &before)?;
+            if same_document(xml, &before) {
+                return Err(MetadataObjectWriteError::NoChanges);
+            }
             write_locked_xml(sap, &identity, object_type, lock, xml).await?;
             Ok::<_, MetadataObjectWriteError>(before)
         },
@@ -696,7 +706,7 @@ pub async fn write_metadata_object(
         .map(|xml| strip_navigation_links(&xml))
         .map_err(|error| error.abandoned_if(still_locked))?;
     Ok(MetadataObjectWriteResult {
-        changed: stored_xml != before,
+        changed: !same_document(&stored_xml, &before),
         identity,
         transport,
         stored_xml,

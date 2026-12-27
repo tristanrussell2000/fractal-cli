@@ -167,13 +167,14 @@ fn print_error(error: &Reported, output: OutputFormat) {
     match output {
         OutputFormat::Json => print_json(&result),
         OutputFormat::Readable | OutputFormat::Raw => {
-            eprintln!("{}", result.headline());
-            if let Some(hint) = result.hint {
-                eprintln!("hint: {hint}");
-            }
-            if let Some(command) = result.suggested_command {
+            // The error goes last, where `tail -1` keeps it.
+            if let Some(command) = &result.suggested_command {
                 eprintln!("try: {command}");
             }
+            if let Some(hint) = &result.hint {
+                eprintln!("hint: {hint}");
+            }
+            eprintln!("{}", result.headline());
         }
     }
 }

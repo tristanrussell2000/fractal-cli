@@ -20,6 +20,7 @@ use super::{
 };
 
 const ATOM_NAMESPACE: &str = "http://www.w3.org/2005/Atom";
+pub(super) const ADTCORE_NAMESPACE: &str = "http://www.sap.com/adt/core";
 
 /// Removes every `atom:link` from a metadata document.
 ///
@@ -58,6 +59,36 @@ pub fn strip_navigation_links(xml: &str) -> String {
     }
     stripped.push_str(&xml[copied..]);
     stripped
+}
+
+/// Whether two documents say the same about their object.
+///
+/// Leaves out the navigation links and what SAP stamps on every write, changed
+/// or not: the time, the author and the version.
+#[must_use]
+pub fn same_document(left: &str, right: &str) -> bool {
+    without_write_stamps(&strip_navigation_links(left))
+        == without_write_stamps(&strip_navigation_links(right))
+}
+
+fn without_write_stamps(xml: &str) -> String {
+    let mut stamped = xml.trim().replace("\r\n", "\n");
+    let Ok(document) = parse_adt_document(&stamped) else {
+        return stamped;
+    };
+    let stamps: Vec<_> = document
+        .root_element()
+        .attributes()
+        .filter(|attribute| {
+            attribute.namespace() == Some(ADTCORE_NAMESPACE)
+                && ["changedAt", "changedBy", "version"].contains(&attribute.name())
+        })
+        .map(|attribute| attribute.range())
+        .collect();
+    for stamp in stamps.into_iter().rev() {
+        stamped.replace_range(stamp, "");
+    }
+    stamped
 }
 
 /// The layer a document says it belongs to: `new`, `inactive` or `active`.
@@ -110,6 +141,28 @@ mod tests {
 
         assert!(!stripped.contains("atom:link"), "{stripped}");
         assert_eq!(stripped, document(""));
+    }
+
+    #[test]
+    fn what_sap_stamps_on_every_write_is_not_a_difference() {
+        let stamped = |time: &str, version: &str| {
+            document("").replace(
+                r#"adtcore:version="active""#,
+                &format!(
+                    r#"adtcore:changedAt="{time}" adtcore:changedBy="DEVELOPER" adtcore:version="{version}""#
+                ),
+            )
+        };
+        let active = stamped("2026-01-01T00:00:00Z", "active");
+
+        assert!(same_document(
+            &active,
+            &stamped("2026-01-01T00:00:05Z", "inactive")
+        ));
+        assert!(!same_document(
+            &active,
+            &active.replace(">domain<", ">predefinedAbapType<")
+        ));
     }
 
     #[test]

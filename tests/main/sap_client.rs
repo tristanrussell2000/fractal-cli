@@ -1,8 +1,16 @@
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    time::Duration,
+};
+
 use fractal::{
     config::Profile,
     credentials::PasswordSource,
     reportable_error::ReportableError,
-    sap::client::{SESSION_LOST_MESSAGE, SapClient, SapClientError, SapHttpErrorKind},
+    sap::client::{
+        ANSWER_LOST_MESSAGE, SESSION_LOST_MESSAGE, SapClient, SapClientError, SapHttpErrorKind,
+    },
 };
 use reqwest::header::{HeaderMap, HeaderValue};
 use wiremock::{
@@ -354,4 +362,62 @@ async fn a_session_never_made_stateful_is_not_logged_off() {
 
     assert!(client.restart_session().await.unwrap());
     server.verify().await;
+}
+
+/// Answers the CSRF handshake, then every other request too late.
+async fn slow_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(path("/sap/bc/adt/core/discovery"))
+        .respond_with(ResponseTemplate::new(200).insert_header("x-csrf-token", "token"))
+        .mount(&server)
+        .await;
+    Mock::given(path("/sap/bc/adt/slow"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn a_change_whose_answer_is_lost_may_have_been_made() {
+    let server = slow_server().await;
+    let mut client = SapClient::new(&profile(server.uri()), "password".to_owned()).unwrap();
+
+    let error = client
+        .post_text_with_timeout(
+            "/sap/bc/adt/slow",
+            &[],
+            None,
+            HeaderMap::new(),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(error.is_answer_lost());
+    assert!(error.to_string().contains(ANSWER_LOST_MESSAGE), "{error}");
+}
+
+#[tokio::test]
+async fn a_change_that_never_connected_was_not_made() {
+    // Answers the CSRF handshake and stops listening.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nx-csrf-token: token\r\nconnection: close\r\ncontent-length: 0\r\n\r\n")
+            .unwrap();
+    });
+    let mut client = SapClient::new(&profile(url), "password".to_owned()).unwrap();
+    client.establish_csrf_session().await.unwrap();
+    server.join().unwrap();
+
+    let error = client
+        .put_text("/sap/bc/adt/slow", &[], "", HeaderMap::new())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, SapClientError::Network { .. }), "{error:?}");
 }

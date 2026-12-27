@@ -1528,6 +1528,7 @@ mod tests {
             suggested_command::dump_list_all_users(),
             suggested_command::dump_show("DUMP1"),
             suggested_command::table_data("ZDEMO_EVENT_LOG"),
+            suggested_command::object_show("ZDEMO_EVENT_LOG"),
             writes::edit_create("PROG", "ZSAMPLE", None, None, true),
             writes::edit_set("PROG", "ZSAMPLE", None),
             writes::edit_set_xml("DTEL", "ZSAMPLE_DE", "sample.xml"),

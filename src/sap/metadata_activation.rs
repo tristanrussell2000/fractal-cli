@@ -164,10 +164,10 @@ impl ReportableError for MetadataObjectActivationError {
                     .with_hint("You have no pending changes on this object, so there is nothing to activate. Write one with `fractal edit set-xml` first.")
                     .with_command(suggested_command::object_search(object_type, name))
             }
-            Self::ActivationRequest { source, .. } => source
-                .report()
-                .with_code("edit_activate_request_failed")
-                .led_by("The object was not activated."),
+            Self::ActivationRequest { source, .. } => source.unless_answer_lost(
+                source.report().with_code("edit_activate_request_failed"),
+                "The object was not activated.",
+            ),
             Self::ActivationRefused {
                 object_type,
                 name,

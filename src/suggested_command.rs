@@ -163,6 +163,12 @@ pub fn package_items(package: &str) -> String {
     finish(&format!("fractal package items {}", shell_word(package)))
 }
 
+/// What a name is, with the fields of a table, structure or CDS entity.
+#[must_use]
+pub fn object_show(name: &str) -> String {
+    finish(&format!("fractal object show {}", shell_word(name)))
+}
+
 /// Lists the fields of one DDIC entity.
 #[must_use]
 pub fn table_metadata(entity: &str) -> String {

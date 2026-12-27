@@ -238,7 +238,7 @@ pub async fn run_atc(sap: &mut SapClient, request: &AtcRequest) -> Result<AtcSum
     let mut accept_text = HeaderMap::new();
     accept_text.insert(ACCEPT, HeaderValue::from_static("text/plain"));
     let worklist = sap
-        .post_text(
+        .post_text_without_change(
             WORKLISTS_PATH,
             &[("checkVariant", variant.as_str())],
             None,
@@ -254,7 +254,7 @@ pub async fn run_atc(sap: &mut SapClient, request: &AtcRequest) -> Result<AtcSum
     xml.insert(CONTENT_TYPE, HeaderValue::from_static("application/xml"));
     xml.insert(ACCEPT, HeaderValue::from_static("application/xml"));
     let run = sap
-        .post_text(
+        .post_text_without_change(
             RUNS_PATH,
             &[("worklistId", worklist.as_str())],
             Some(&run_body(&request.targets)),

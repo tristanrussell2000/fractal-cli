@@ -253,13 +253,46 @@ async fn a_write_that_changed_nothing_is_reported_rather_than_hidden() {
         .mount(&server)
         .await;
     mount_staged_check(&server).await;
-    mount_reads(&server, &document("same"), &document("same")).await;
+    // SAP stamps the time on a write it otherwise ignored.
+    let stamped = document("same").replace(
+        "adtcore:name=",
+        r#"adtcore:changedAt="2026-01-01T00:00:00Z" adtcore:name="#,
+    );
+    let restamped = stamped.replace("00:00:00Z", "00:00:05Z");
+    mount_reads(&server, &stamped, &restamped).await;
 
-    let outcome = write(&server, &document("same")).await.unwrap();
+    let outcome = write(&server, &document("ignored by SAP")).await.unwrap();
 
     assert!(
         outcome.starts_with("false:"),
         "expected an unchanged document"
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_document_sap_already_holds_is_refused_before_it_is_written() {
+    let server = MockServer::start().await;
+    let session = session();
+    session.mount_csrf_session(&server).await;
+    session.mount_lock(&server, None).await;
+    session
+        .unlock_request()
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    mount_staged_check(&server).await;
+    mount_reads(&server, &document("same"), &document("same")).await;
+
+    assert_eq!(
+        write(&server, &document("same")).await,
+        Err("edit_xml_no_change".to_owned())
     );
     server.verify().await;
 }

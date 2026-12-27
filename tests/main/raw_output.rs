@@ -125,5 +125,10 @@ async fn a_raw_read_that_fails_leaves_stdout_empty() {
         stderr.contains("] on TEST (default profile; 127.0.0.1:"),
         "{stderr}"
     );
+    // `tail -1` has to keep the error, not the hint.
+    assert!(
+        stderr.lines().last().unwrap().starts_with("error ["),
+        "{stderr}"
+    );
     assert_eq!(output.status.code(), Some(2));
 }

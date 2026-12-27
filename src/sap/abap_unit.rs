@@ -312,7 +312,7 @@ impl ReportableError for UnitTestError {
                 Report::new("unit_test_structure_unreadable").with_hint("No tests were run.")
             }
             // Most likely a long run, not a broken connection.
-            Self::Request(source @ SapClientError::Network { .. }) => source
+            Self::Request(source @ SapClientError::AnswerLost { .. }) => source
                 .report()
                 .with_code("unit_test_request_failed")
                 .with_hint("The tests may still be running in SAP. A large class can take minutes: raise --timeout, or run one test class at a time with --test-class.")
@@ -936,7 +936,7 @@ mod tests {
 
     #[test]
     fn a_run_that_times_out_is_not_called_a_broken_connection() {
-        let error = UnitTestError::Request(SapClientError::Network {
+        let error = UnitTestError::Request(SapClientError::AnswerLost {
             url: "https://sap.example".to_owned(),
             message: "timed out".to_owned(),
         });

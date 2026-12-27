@@ -123,9 +123,10 @@ impl ReportableError for AdtObjectCreationError {
                 .with_hint("Drop --service-definition and --binding-type, or create a SRVB instead; no other object type has them."),
             // A create that failed may mean the object already exists.
             Self::CreateRequest { identity, source } => source
-                .report()
-                .with_code("edit_create_request_failed")
-                .led_by("The object was not created. If it already exists, use `fractal edit set` instead.")
+                .unless_answer_lost(
+                    source.report().with_code("edit_create_request_failed"),
+                    "The object was not created. If it already exists, use `fractal edit set` instead.",
+                )
                 .with_command(suggested_command::object_search(
                     identity.object_type.as_str(),
                     &identity.name,

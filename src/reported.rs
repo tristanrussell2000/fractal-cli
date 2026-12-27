@@ -1,6 +1,7 @@
 use fractal::reportable_error::ReportableError;
 use fractal::sap::client::{
-    SESSION_LOST_HINT, SESSION_LOST_MESSAGE, SapClientError, SapHttpErrorKind,
+    ANSWER_LOST_HINT, ANSWER_LOST_MESSAGE, SESSION_LOST_HINT, SESSION_LOST_MESSAGE, SapClientError,
+    SapHttpErrorKind,
 };
 
 /// One failure on its way to the CLI's structured error output.
@@ -10,42 +11,51 @@ use fractal::sap::client::{
 /// any error that can report them, plus the one piece of context an operation
 /// cannot know: the command the caller actually typed.
 ///
-/// A lost SAP session anywhere in the cause chain takes over the code and
-/// leads the hint: whichever step it broke, the remedy is the same.
+/// Two client failures anywhere in the cause chain change what the caller has
+/// to do, whichever step they broke. A lost SAP session takes over the code and
+/// leads the hint. A lost answer leads the hint only: the step's code still
+/// says which request it was.
 #[derive(Debug)]
 pub struct Reported {
     error: Box<dyn ReportableError>,
     session_lost: bool,
+    answer_lost: bool,
 }
 
 impl<E: ReportableError + 'static> From<E> for Reported {
     fn from(error: E) -> Self {
-        let session_lost = lost_session_in_chain(&error);
+        let session_lost = in_chain(&error, SESSION_LOST_MESSAGE, |error| {
+            matches!(
+                error,
+                SapClientError::Http {
+                    kind: SapHttpErrorKind::SessionLost,
+                    ..
+                }
+            )
+        });
+        let answer_lost = in_chain(&error, ANSWER_LOST_MESSAGE, SapClientError::is_answer_lost);
         Self {
             error: Box::new(error),
             session_lost,
+            answer_lost,
         }
     }
 }
 
-fn lost_session_in_chain(error: &(dyn std::error::Error + 'static)) -> bool {
+fn in_chain(
+    error: &(dyn std::error::Error + 'static),
+    message: &str,
+    is: impl Fn(&SapClientError) -> bool,
+) -> bool {
     let mut next = Some(error);
     while let Some(error) = next {
-        let lost = error.downcast_ref::<SapClientError>().map_or_else(
+        let found = error.downcast_ref::<SapClientError>().map_or_else(
             // A transparent wrapper hides the client error from the chain but
             // keeps its text.
-            || error.to_string().contains(SESSION_LOST_MESSAGE),
-            |error| {
-                matches!(
-                    error,
-                    SapClientError::Http {
-                        kind: SapHttpErrorKind::SessionLost,
-                        ..
-                    }
-                )
-            },
+            || error.to_string().contains(message),
+            &is,
         );
-        if lost {
+        if found {
             return true;
         }
         next = error.source();
@@ -70,14 +80,20 @@ impl Reported {
     }
 
     pub(crate) fn hint(&self) -> Option<String> {
-        let hint = self.error.hint();
-        if !self.session_lost {
-            return hint;
+        let mut hint = self.error.hint();
+        for (applies, lead) in [
+            (self.answer_lost, ANSWER_LOST_HINT),
+            (self.session_lost, SESSION_LOST_HINT),
+        ] {
+            if applies {
+                hint = Some(match hint {
+                    Some(hint) if !hint.starts_with(lead) => format!("{lead} {hint}"),
+                    Some(hint) => hint,
+                    None => lead.to_owned(),
+                });
+            }
         }
-        Some(match hint {
-            Some(hint) if hint != SESSION_LOST_HINT => format!("{SESSION_LOST_HINT} {hint}"),
-            _ => SESSION_LOST_HINT.to_owned(),
-        })
+        hint
     }
 
     pub(crate) fn suggested_command(&self) -> Option<String> {
@@ -122,6 +138,23 @@ mod tests {
         assert!(reported.hint().unwrap().starts_with(SESSION_LOST_HINT));
         // The step that broke stays the message.
         assert!(reported.message().contains("could not be released"));
+    }
+
+    #[test]
+    fn a_lost_answer_under_another_error_leads_its_hint_and_keeps_its_code() {
+        let reported = Reported::from(AdtEditSessionError::SourceWriteFailed {
+            transport: None,
+            refusal: None,
+            source: SapClientError::AnswerLost {
+                url: "https://sap.example/sap/bc/adt/programs/programs/zsample".to_owned(),
+                message: "request timed out".to_owned(),
+            },
+        });
+
+        assert_eq!(reported.code(), "edit_source_write_failed");
+        let hint = reported.hint().unwrap();
+        assert!(hint.starts_with(ANSWER_LOST_HINT), "{hint}");
+        assert!(!hint.contains("not written"), "{hint}");
     }
 
     #[test]

@@ -294,12 +294,13 @@ impl ReportableError for ServiceBindingError {
                 name,
                 source,
             } => source
-                .report()
-                .with_code(match operation {
-                    PublishOperation::Publish => "binding_publish_request_failed",
-                    PublishOperation::Unpublish => "binding_unpublish_request_failed",
-                })
-                .with_hint(NOTHING_CHANGED)
+                .unless_answer_lost(
+                    source.report().with_code(match operation {
+                        PublishOperation::Publish => "binding_publish_request_failed",
+                        PublishOperation::Unpublish => "binding_unpublish_request_failed",
+                    }),
+                    NOTHING_CHANGED,
+                )
                 .with_command(suggested_command::binding_show(name)),
             Self::Refused {
                 operation,

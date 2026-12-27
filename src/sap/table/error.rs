@@ -138,9 +138,9 @@ impl ReportableError for TableError {
     fn report(&self) -> Report {
         match self {
             Self::Sap(error) => error.report(),
-            Self::EntityFieldsMissing { .. } => Report::new("table_fields_missing").with_hint(
-                "Check the name exists and is active. Field definitions are read from DD03L.",
-            ),
+            Self::EntityFieldsMissing { entity } => Report::new("table_fields_missing")
+                .with_hint("Only tables, DDIC views and structures have recorded fields. `fractal object show` also reads a CDS entity, and says when the name does not exist.")
+                .with_command(suggested_command::object_show(entity)),
             Self::FieldListTruncated { .. } => Report::new("table_field_list_truncated").with_hint(
                 "This entity has an unusually large field list; Fractal cannot describe it safely.",
             ),

@@ -253,7 +253,7 @@ pub async fn find_definition(
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
     headers.insert(ACCEPT, HeaderValue::from_static("application/xml"));
     let answer = sap
-        .post_text(
+        .post_text_without_change(
             NAVIGATION_PATH,
             &[
                 ("uri", position.as_str()),

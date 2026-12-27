@@ -232,7 +232,7 @@ impl ReportableError for AdtObjectDeletionError {
                 } else {
                     "edit_delete_request_failed"
                 });
-                let cause = if forced_past.is_empty() {
+                let cause = if forced_past.is_empty() || source.is_answer_lost() {
                     cause
                 } else {
                     cause.with_hint(format!(
@@ -240,8 +240,10 @@ impl ReportableError for AdtObjectDeletionError {
                         summarize(forced_past)
                     ))
                 };
-                TransportRefusal::explain(refusal.as_deref(), cause)
-                    .led_by("The object was not deleted.")
+                source.unless_answer_lost(
+                    TransportRefusal::explain(refusal.as_deref(), cause),
+                    "The object was not deleted.",
+                )
             }
             Self::NotDeleted { identity } => Report::new("edit_delete_not_verified")
                 .with_hint("SAP reported success but the object is still readable. Do not retry blindly; inspect it in ADT, because a partial delete may have left it in an inconsistent state.")

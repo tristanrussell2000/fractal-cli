@@ -85,14 +85,12 @@ impl ReportableError for AdtEditSessionError {
                 refusal,
                 source,
             } => {
-                // Without the client's own command: it checks the connection,
-                // and the advice here is about who holds the object.
-                let refused = source.report().without_command().with_hint(
-                    transport_failure_hint(transport.as_deref(), source).unwrap_or_else(|| {
-                        "Close any editor or process holding the object lock, then retry the source operation."
-                            .to_owned()
-                    }),
-                );
+                let mut refused = source.report();
+                if let Some(hint) = transport_failure_hint(transport.as_deref(), source)
+                    .or_else(|| lock_refusal_hint(source).map(str::to_owned))
+                {
+                    refused = refused.with_hint(hint);
+                }
                 refused_over(
                     source,
                     refusal.as_deref(),
@@ -106,10 +104,14 @@ impl ReportableError for AdtEditSessionError {
                 transport,
                 refusal,
                 source,
-            } => refused_over(
-                source,
-                refusal.as_deref(),
-                write_refused(source, transport.as_deref()).with_code("edit_source_write_failed"),
+            } => source.unless_answer_lost(
+                refused_over(
+                    source,
+                    refusal.as_deref(),
+                    write_refused(source, transport.as_deref())
+                        .with_code("edit_source_write_failed"),
+                ),
+                "The source was not written.",
             ),
             Self::IncludeCreateFailed {
                 transport,
@@ -131,9 +133,31 @@ impl ReportableError for AdtEditSessionError {
 
 fn write_refused(source: &SapClientError, transport: Option<&str>) -> Report {
     let report = source.report();
-    match transport_failure_hint(transport, source) {
+    let line_too_long = sap_error_message(source)
+        .is_some_and(|message| message.contains("exceeds 255 characters"))
+        .then(|| {
+            "Break the line SAP names. It stops at the first one, so check for others.".to_owned()
+        });
+    match transport_failure_hint(transport, source).or(line_too_long) {
         Some(hint) => report.with_hint(hint),
         None => report,
+    }
+}
+
+/// What SAP's reason for refusing a lock means. SAP sends no code for either,
+/// so the message is matched.
+fn lock_refusal_hint(source: &SapClientError) -> Option<&'static str> {
+    let message = sap_error_message(source)?;
+    if message.contains("currently editing") {
+        Some(
+            "SAP names the user holding it. If that is you, it is an editor you have open, another command still running, or a Fractal command that lost its session: SAP frees that last one when the session times out (30 minutes by default). Otherwise ask them to leave the object.",
+        )
+    } else if message.contains("enhanced objects") {
+        Some(
+            "ADT cannot edit an enhanced object. Change it in SAP GUI, in SE24 or SE80 for example.",
+        )
+    } else {
+        None
     }
 }
 
@@ -350,7 +374,7 @@ async fn release_adt_object_lock(
     object_uri: &str,
     lock: &AdtObjectLock,
 ) -> Result<(), AdtEditSessionError> {
-    sap.post_text(
+    sap.post_text_without_change(
         object_uri,
         &[("_action", "UNLOCK"), ("lockHandle", &lock.handle)],
         None,
@@ -488,7 +512,8 @@ async fn request_adt_object_lock(
     if let Some(transport) = transport {
         query.push(("corrNr", transport));
     }
-    sap.post_text(object_uri, &query, None, headers).await
+    sap.post_text_without_change(object_uri, &query, None, headers)
+        .await
 }
 
 /// The header that keeps a request in the same stateful ADT session as its lock.
@@ -564,7 +589,10 @@ fn parse_lock_handle(response: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use reqwest::StatusCode;
+
     use super::*;
+    use crate::sap::client::SapHttpErrorKind;
 
     fn unreachable() -> SapClientError {
         SapClientError::Network {
@@ -587,13 +615,77 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_failure_suggests_nothing_its_advice_does_not_mention() {
-        let error = AdtEditSessionError::LockFailed {
+    fn a_lock_failure_says_what_stopped_it() {
+        let lock_failed = |source| AdtEditSessionError::LockFailed {
             transport: None,
             refusal: None,
-            source: unreachable(),
+            source,
         };
-        assert_eq!(error.suggested_command(), None);
+        let refused = |status, message: &str| {
+            lock_failed(SapClientError::Http {
+                kind: SapHttpErrorKind::Other,
+                status,
+                url: "https://sap.example".to_owned(),
+                message: message.to_owned(),
+            })
+            .hint()
+            .unwrap()
+        };
+
+        assert!(
+            refused(
+                StatusCode::FORBIDDEN,
+                "User DEVELOPER is currently editing ZCL_SAMPLE"
+            )
+            .contains("30 minutes")
+        );
+        assert!(
+            refused(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "The editor does not support enhanced objects (use SAP GUI instead)"
+            )
+            .contains("SAP GUI")
+        );
+        assert!(lock_failed(unreachable()).hint().unwrap().contains("VPN"));
+    }
+
+    #[test]
+    fn a_lost_answer_is_not_reported_as_an_unwritten_source() {
+        let write_failed = |source| {
+            AdtEditSessionError::SourceWriteFailed {
+                transport: None,
+                refusal: None,
+                source,
+            }
+            .hint()
+            .unwrap()
+        };
+
+        let lost = write_failed(SapClientError::AnswerLost {
+            url: "https://sap.example".to_owned(),
+            message: "timed out".to_owned(),
+        });
+        assert!(!lost.contains("not written"), "{lost}");
+        assert!(write_failed(unreachable()).starts_with("The source was not written."));
+    }
+
+    #[test]
+    fn a_line_over_the_limit_is_named_as_the_thing_to_fix() {
+        let error = AdtEditSessionError::SourceWriteFailed {
+            transport: None,
+            refusal: None,
+            source: SapClientError::Http {
+                kind: SapHttpErrorKind::Other,
+                status: StatusCode::BAD_REQUEST,
+                url: "https://sap.example".to_owned(),
+                message: "The line 2 exceeds 255 characters. Source code cannot be processed"
+                    .to_owned(),
+            },
+        };
+        assert_eq!(
+            error.hint().unwrap(),
+            "The source was not written. Break the line SAP names. It stops at the first one, so check for others."
+        );
     }
 
     #[test]

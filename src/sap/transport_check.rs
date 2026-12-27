@@ -87,7 +87,7 @@ pub async fn check_transport(
         escape(uri)
     );
     let response = sap
-        .post_text(TRANSPORT_CHECKS_PATH, &[], Some(&body), headers)
+        .post_text_without_change(TRANSPORT_CHECKS_PATH, &[], Some(&body), headers)
         .await?;
     Ok(parse_transport_check(&response))
 }

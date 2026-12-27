@@ -411,10 +411,10 @@ impl ReportableError for TransportCreateError {
                 .report()
                 .with_code("transport_create_precheck_failed")
                 .led_by("No request was created."),
-            Self::Request(error) => error
-                .report()
-                .with_code("transport_create_failed")
-                .led_by("No request was created."),
+            Self::Request(error) => error.unless_answer_lost(
+                error.report().with_code("transport_create_failed"),
+                "No request was created.",
+            ),
             // Neither of these may read as "nothing happened": retrying mints a
             // second request and leaves the first behind.
             Self::Unverified(error) => error

@@ -134,7 +134,7 @@ pub async fn get_package_contents(
         ("withShortDescriptions", "true"),
     ];
     let xml = sap
-        .post_text(NODE_STRUCTURE_PATH, &query, None, headers)
+        .post_text_without_change(NODE_STRUCTURE_PATH, &query, None, headers)
         .await?;
     contents_from_response(sap, &xml, package).await
 }

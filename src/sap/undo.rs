@@ -905,7 +905,7 @@ async fn write_inactive_document(
     xml: &str,
     transport: Option<&str>,
 ) -> Result<InactiveWrite, UndoError> {
-    let written = write_metadata_object(
+    let written = match write_metadata_object(
         sap,
         policy,
         &MetadataObjectWriteRequest {
@@ -919,10 +919,18 @@ async fn write_inactive_document(
         },
     )
     .await
-    .map_err(|error| UndoError::MetadataWrite(Box::new(error)))?;
+    {
+        Ok(written) => written,
+        // As in `write_inactive_source`: the step has already been taken.
+        Err(MetadataObjectWriteError::NoChanges) => {
+            return Ok(InactiveWrite {
+                changed: false,
+                still_locked: false,
+            });
+        }
+        Err(error) => return Err(UndoError::MetadataWrite(Box::new(error))),
+    };
     Ok(InactiveWrite {
-        // This family reports an unchanged write rather than refusing it, so
-        // the rerun case needs no special handling here.
         changed: written.changed,
         still_locked: written.still_locked,
     })

@@ -25,6 +25,14 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGOFF_TIMEOUT: Duration = Duration::from_secs(5);
 const STATEFUL_HEADER: &str = "X-sap-adt-sessiontype";
 const SESSION_LOST_MARKER: &str = "Session not found";
+/// Part of every lost answer's message, so a wrapper that hides the error
+/// from the cause chain still shows it.
+pub const ANSWER_LOST_MESSAGE: &str = "SAP's answer was lost";
+
+/// Advice for a change whose answer was lost, wherever it surfaces.
+pub const ANSWER_LOST_HINT: &str =
+    "The change may have been made. Check what SAP holds before retrying.";
+
 /// The message of every [`SapHttpErrorKind::SessionLost`], and how a wrapper
 /// that only kept the text is still recognised.
 pub const SESSION_LOST_MESSAGE: &str =
@@ -90,6 +98,9 @@ pub enum SapClientError {
     },
     #[error("could not reach SAP at {url}: {message}")]
     Network { url: String, message: String },
+    /// A change was sent, and the connection failed before its answer arrived.
+    #[error("the request was sent to {url}, but {ANSWER_LOST_MESSAGE}: {message}")]
+    AnswerLost { url: String, message: String },
     #[error("SAP returned HTTP {status} from {url}: {message}")]
     Http {
         kind: SapHttpErrorKind,
@@ -100,6 +111,24 @@ pub enum SapClientError {
 }
 
 impl SapClientError {
+    /// Whether a change was sent and its answer never came, so it may have
+    /// been made.
+    #[must_use]
+    pub const fn is_answer_lost(&self) -> bool {
+        matches!(self, Self::AnswerLost { .. })
+    }
+
+    /// `report` led by what this failed request left as it was, unless its
+    /// answer was lost and nobody knows.
+    #[must_use]
+    pub fn unless_answer_lost(&self, report: Report, lead: &str) -> Report {
+        if self.is_answer_lost() {
+            report
+        } else {
+            report.led_by(lead)
+        }
+    }
+
     /// Whether SAP answered 404, meaning the requested object or endpoint does
     /// not exist rather than that the request itself was refused.
     #[must_use]
@@ -142,7 +171,7 @@ impl ReportableError for SapClientError {
                 Report::new("invalid_url"),
                 "Use a complete SAP URL including http:// or https://.",
             ),
-            Self::Network { .. } => (
+            Self::Network { .. } | Self::AnswerLost { .. } => (
                 Report::new("network_error"),
                 "Check the VPN, hostname, port, and whether the SAP service is reachable.",
             ),
@@ -159,6 +188,7 @@ impl ReportableError for SapClientError {
         // that wrapped this error supplies the command instead.
         match self {
             Self::Network { .. }
+            | Self::AnswerLost { .. }
             | Self::Http {
                 kind: SapHttpErrorKind::AuthenticationFailed,
                 ..
@@ -422,10 +452,7 @@ impl SapClient {
         response
             .text()
             .await
-            .map_err(|error| SapClientError::Network {
-                url: self.base_url.to_string(),
-                message: format!("could not read SAP response body: {error}"),
-            })
+            .map_err(|error| body_failure(Sent::Read, &self.base_url, &error))
     }
 
     /// Fetches a text response together with its status and content type.
@@ -451,10 +478,7 @@ impl SapClient {
         let body = response
             .text()
             .await
-            .map_err(|error| SapClientError::Network {
-                url: self.base_url.to_string(),
-                message: format!("could not read SAP response body: {error}"),
-            })?;
+            .map_err(|error| body_failure(Sent::Read, &self.base_url, &error))?;
         Ok(TextResponse {
             status,
             content_type,
@@ -477,10 +501,7 @@ impl SapClient {
             .bytes()
             .await
             .map(|bytes| bytes.to_vec())
-            .map_err(|error| SapClientError::Network {
-                url: self.base_url.to_string(),
-                message: format!("could not read SAP response body: {error}"),
-            })
+            .map_err(|error| body_failure(Sent::Read, &self.base_url, &error))
     }
 
     /// Sends a text PUT request using the SAP session and CSRF token.
@@ -511,10 +532,7 @@ impl SapClient {
             .apply_session_headers(request, true)
             .send()
             .await
-            .map_err(|error| SapClientError::Network {
-                url: url.to_string(),
-                message: describe_network_error(&error),
-            })?;
+            .map_err(|error| send_failure(Sent::Change, &url, &error))?;
         if !response.status().is_success() {
             return Err(self.http_error(url, response).await);
         }
@@ -522,10 +540,7 @@ impl SapClient {
         response
             .text()
             .await
-            .map_err(|error| SapClientError::Network {
-                url: self.base_url.to_string(),
-                message: format!("could not read SAP response body: {error}"),
-            })
+            .map_err(|error| body_failure(Sent::Change, &self.base_url, &error))
     }
 
     /// Sends a DELETE request using the SAP session and CSRF token.
@@ -551,10 +566,7 @@ impl SapClient {
             .apply_session_headers(request, true)
             .send()
             .await
-            .map_err(|error| SapClientError::Network {
-                url: url.to_string(),
-                message: describe_network_error(&error),
-            })?;
+            .map_err(|error| send_failure(Sent::Change, &url, &error))?;
         if !response.status().is_success() {
             return Err(self.http_error(url, response).await);
         }
@@ -611,7 +623,7 @@ impl SapClient {
     /// # Errors
     ///
     /// Returns [`SapClientError`] when the CSRF handshake, request, or response
-    /// fails, including a [`SapClientError::Network`] when `timeout` passes.
+    /// fails, including a [`SapClientError::AnswerLost`] when `timeout` passes.
     pub async fn post_text_with_timeout(
         &mut self,
         path: &str,
@@ -653,10 +665,7 @@ impl SapClient {
             .apply_session_headers(request, true)
             .send()
             .await
-            .map_err(|error| SapClientError::Network {
-                url: url.to_string(),
-                message: describe_network_error(&error),
-            })?;
+            .map_err(|error| send_failure(Sent::Change, &url, &error))?;
         if !response.status().is_success() {
             return Err(self.http_error(url, response).await);
         }
@@ -669,10 +678,7 @@ impl SapClient {
         let body = response
             .text()
             .await
-            .map_err(|error| SapClientError::Network {
-                url: self.base_url.to_string(),
-                message: format!("could not read SAP response body: {error}"),
-            })?;
+            .map_err(|error| body_failure(Sent::Change, &self.base_url, &error))?;
         Ok((body, location))
     }
 
@@ -687,6 +693,23 @@ impl SapClient {
     /// Returns [`SapClientError`] when the discovery handshake fails.
     pub async fn establish_csrf_session(&mut self) -> Result<(), SapClientError> {
         self.ensure_csrf().await
+    }
+
+    /// Sends a text POST that changes nothing SAP stores, such as a search or
+    /// a lock, so losing its answer leaves no doubt about the object.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SapClientError`] when the CSRF handshake, request, or response fails.
+    pub async fn post_text_without_change(
+        &mut self,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&str>,
+        headers: HeaderMap,
+    ) -> Result<String, SapClientError> {
+        self.ensure_csrf().await?;
+        self.post_text_read_only(path, query, body, headers).await
     }
 
     /// Sends a text POST using an already-established CSRF/session state.
@@ -719,20 +742,14 @@ impl SapClient {
             .apply_session_headers(request, true)
             .send()
             .await
-            .map_err(|error| SapClientError::Network {
-                url: url.to_string(),
-                message: describe_network_error(&error),
-            })?;
+            .map_err(|error| send_failure(Sent::Read, &url, &error))?;
         if !response.status().is_success() {
             return Err(self.http_error(url, response).await);
         }
         response
             .text()
             .await
-            .map_err(|error| SapClientError::Network {
-                url: self.base_url.to_string(),
-                message: format!("could not read SAP response body: {error}"),
-            })
+            .map_err(|error| body_failure(Sent::Read, &self.base_url, &error))
     }
 
     /// Refreshes the CSRF token and session state through ADT discovery.
@@ -794,10 +811,7 @@ impl SapClient {
             .apply_session_headers(request, false)
             .send()
             .await
-            .map_err(|error| SapClientError::Network {
-                url: url.to_string(),
-                message: describe_network_error(&error),
-            })?;
+            .map_err(|error| send_failure(Sent::Read, &url, &error))?;
 
         if !response.status().is_success() {
             return Err(self.http_error(url, response).await);
@@ -823,10 +837,7 @@ impl SapClient {
             .apply_session_headers(request, false)
             .send()
             .await
-            .map_err(|error| SapClientError::Network {
-                url: url.to_string(),
-                message: describe_network_error(&error),
-            })?;
+            .map_err(|error| send_failure(Sent::Read, &url, &error))?;
 
         if !response.status().is_success() {
             return Err(self.http_error(url, response).await);
@@ -918,6 +929,32 @@ async fn http_error(url: Url, response: Response) -> SapClientError {
         status,
         url: url.to_string(),
         message,
+    }
+}
+
+/// Whether the request could have changed something SAP stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    Read,
+    Change,
+}
+
+fn send_failure(sent: Sent, url: &Url, error: &reqwest::Error) -> SapClientError {
+    let url = url.to_string();
+    let message = describe_network_error(error);
+    if sent == Sent::Read || error.is_connect() || error.is_builder() {
+        SapClientError::Network { url, message }
+    } else {
+        SapClientError::AnswerLost { url, message }
+    }
+}
+
+fn body_failure(sent: Sent, url: &Url, error: &reqwest::Error) -> SapClientError {
+    let url = url.to_string();
+    let message = format!("could not read SAP response body: {error}");
+    match sent {
+        Sent::Read => SapClientError::Network { url, message },
+        Sent::Change => SapClientError::AnswerLost { url, message },
     }
 }
 

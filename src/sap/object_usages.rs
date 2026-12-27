@@ -77,7 +77,7 @@ pub async fn get_object_usages(
     );
     let body = usage_request_body(uri);
     let xml = sap
-        .post_text(USAGES_PATH, &[("uri", uri)], Some(&body), headers)
+        .post_text_without_change(USAGES_PATH, &[("uri", uri)], Some(&body), headers)
         .await?;
     parse_usage_references(&xml, uri)
 }

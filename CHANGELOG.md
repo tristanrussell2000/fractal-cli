@@ -26,6 +26,11 @@
   sign first: `"-12.50"`, not `"12.50-"`. SAP sends a null number as 0, so the two look the same.
 - **Readable tables print every cell whole**, in every command, instead of cutting it at 40
   characters. A longer one pushes the rest of its own row to the right.
+- **A readable error prints its `error [code]` line last**, after `try:` and `hint:`, so `tail -1`
+  keeps it.
+- **`edit set-xml` refuses a document SAP already holds** with `edit_xml_no_change`, as `edit set`
+  does. It used to write it, report `changed: true` because SAP had moved the change time, and leave
+  an inactive version of an active object behind.
 - **Source is LF text everywhere.** Fractal converts it as it reads and writes it back with the line
   endings SAP stores, so `edit set` and `edit patch` take either kind and no longer change an
   object's. Sizes, offsets and SHA-256s are of the LF text: a hash noted from an earlier version no
@@ -47,6 +52,14 @@
 
 ### Fixed
 
+- **A lost connection no longer claims that nothing happened.** When a change was sent and SAP's
+  answer never arrived, the hint says the change may have been made. It used to say the object was
+  not changed, created or deleted.
+- **A refused lock says why.** The hint was always to close an editor. It now explains "currently
+  editing", your own lost session included, says an enhanced object needs SAP GUI, and otherwise
+  gives the advice for the error SAP sent.
+- A source line over 255 characters gets a hint that says to break it, and `table metadata` on a CDS
+  entity points at `object show`.
 - **`guard` covers a command with a flag in front of it.** In Claude Code,
   `fractal --profile DEV delete …` got past the rule that denies `fractal delete`, and writes past
   the rules that ask. `guard install` now adds a second rule per command; run it again to add them

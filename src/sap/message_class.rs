@@ -20,6 +20,7 @@ use super::{
         stateful_session_headers, with_object_lock,
     },
     editable_source::{AdtEditTargetValidationError, canonicalize_transport_request},
+    metadata_document::ADTCORE_NAMESPACE,
     metadata_object::{MetadataAdtObjectType, metadata_object_identity},
     package_authorization::{PackageAuthorizationError, authorize_known_package},
     table::{QueryOptions, TableError, run_query},
@@ -37,7 +38,6 @@ pub const MEDIA_TYPE: &str = "application/vnd.sap.adt.mc.messageclass+xml";
 /// `T100-TEXT` is `CHAR 73`.
 pub const TEXT_MAX: usize = 73;
 const MC_NAMESPACE: &str = "http://www.sap.com/adt/MessageClass";
-const ADTCORE_NAMESPACE: &str = "http://www.sap.com/adt/core";
 /// Messages per long-text query.
 const DOKIL_CHUNK: usize = 50;
 
@@ -242,6 +242,18 @@ impl ReportableError for MessageClassError {
                 added,
                 ..
             } => {
+                let cause = source.report().with_code(if is_transport_refusal(source) {
+                    TRANSPORT_REFUSED
+                } else {
+                    "message_class_write_failed"
+                });
+                if source.is_answer_lost() {
+                    return if added.is_empty() {
+                        cause
+                    } else {
+                        cause.led_by(&format!("Messages {} were added.", added.join(", ")))
+                    };
+                }
                 let landed = if added.is_empty() {
                     "Nothing was written.".to_owned()
                 } else {
@@ -250,11 +262,6 @@ impl ReportableError for MessageClassError {
                         added.join(", ")
                     )
                 };
-                let cause = source.report().with_code(if is_transport_refusal(source) {
-                    TRANSPORT_REFUSED
-                } else {
-                    "message_class_write_failed"
-                });
                 TransportRefusal::explain(refusal.as_deref(), Report { hint: None, ..cause })
                     .led_by(&landed)
             }

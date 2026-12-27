@@ -243,7 +243,8 @@ fractal query "SELECT tabclass, COUNT(*) AS n FROM dd02l GROUP BY tabclass" --ou
 
 A failure has a nonzero exit code. The error goes to stderr, or in JSON mode to stdout as a document
 with a stable `code`, an optional HTTP `status`, a `message`, and where possible a `hint` and a read-only
-`suggested_command`. Either way it names the profile and system it ran against.
+`suggested_command`. Either way it names the profile and system it ran against, and in readable text
+the `error [code]` line comes last.
 
 ### Editing safety
 
