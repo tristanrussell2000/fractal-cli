@@ -329,6 +329,21 @@ pub async fn read_source_layer(
 }
 
 /// A class document's `class:include` entry for one stream.
+/// The streams a class document lists, so a reader asks only for those that
+/// exist.
+///
+/// # Errors
+///
+/// Returns [`ObjectSourceError`] when the document cannot be parsed.
+pub(super) fn listed_class_includes(xml: &str) -> Result<Vec<ClassInclude>, ObjectSourceError> {
+    let document = parse_adt_document(xml)?;
+    let root = document.root_element();
+    Ok(ClassInclude::ALL
+        .into_iter()
+        .filter(|include| class_include_element(root, *include).is_some())
+        .collect())
+}
+
 fn class_include_element<'a, 'input>(
     root: roxmltree::Node<'a, 'input>,
     include: ClassInclude,

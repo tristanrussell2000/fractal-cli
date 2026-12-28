@@ -888,6 +888,23 @@ pub enum ObjectCommand {
     Version(VersionArgs),
     /// Find objects that reference an object (where-used).
     Usages(UsagesArgs),
+    /// Find text in the source of named objects, or of a whole package.
+    ///
+    ///     fractal object grep InProcessByUser --object CLAS:ZBP_I_SAMPLE --object BDEF:ZI_SAMPLE
+    ///     fractal object grep c_auth_spt c_auth_prd --object ZCL_SAMPLE_CONSTANTS --context 2
+    ///     fractal object grep 'zsample_cl_logger=>' --package ZSAMPLE
+    ///
+    /// Several texts match any of them. Matching is literal and ignores case,
+    /// as ABAP does; --regex and --case-sensitive change that. A class is
+    /// searched in every include it has. Each match names the method, form,
+    /// module or function it is in, and whether the whole line is a comment.
+    ///
+    /// A package search covers its subpackages and lists every object with
+    /// code it did not read, such as function groups, with `complete: false`.
+    /// For which objects use a class or table, `object usages` asks SAP's
+    /// where-used index instead.
+    #[command(verbatim_doc_comment)]
+    Grep(GrepArgs),
     /// List known repository kinds with plain-text descriptions.
     Kinds,
 }
@@ -1719,6 +1736,35 @@ pub struct XmlArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(group(ArgGroup::new("scope").required(true).args(["objects", "package"])))]
+pub struct GrepArgs {
+    /// The text to find. Several match any of them.
+    #[arg(required = true)]
+    pub(crate) terms: Vec<String>,
+    /// An object to search: its ADT URI, TYPE:NAME, or name. Repeat for several.
+    #[arg(long = "object", value_name = "OBJECT")]
+    pub(crate) objects: Vec<String>,
+    /// Search every object in this package and its subpackages.
+    #[arg(long, conflicts_with = "objects")]
+    pub(crate) package: Option<String>,
+    /// Treat each text as a regex (Rust syntax).
+    #[arg(long)]
+    pub(crate) regex: bool,
+    /// Match case exactly.
+    #[arg(long)]
+    pub(crate) case_sensitive: bool,
+    /// Stored version to search.
+    #[arg(long, value_enum, default_value = "active")]
+    pub(crate) version: VersionArg,
+    /// Lines to show before and after each match.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) context: usize,
+    /// Report at most this many matches; the count still covers them all.
+    #[arg(long, default_value_t = 500)]
+    pub(crate) max_matches: usize,
+}
+
+#[derive(Debug, Args)]
 pub struct UsagesArgs {
     /// The object: its ADT URI, TYPE:NAME such as `CLAS:ZCL_X`, or its name.
     #[arg(value_name = "OBJECT")]
@@ -1797,6 +1843,25 @@ mod tests {
                 Cli::try_parse_from(command.split(' ')).is_ok(),
                 "suggested command does not parse: {command}"
             );
+        }
+    }
+
+    #[test]
+    fn grep_terms_stop_at_the_first_flag_wherever_it_is() {
+        for command in [
+            "fractal object grep a b --object X --object Y",
+            "fractal object grep --object X a b --object Y",
+            "fractal object grep --object X --object Y -- a b",
+        ] {
+            let cli = Cli::try_parse_from(command.split(' ')).unwrap();
+            let Command::Object {
+                command: ObjectCommand::Grep(args),
+            } = cli.command
+            else {
+                panic!("expected object grep");
+            };
+            assert_eq!(args.terms, ["a", "b"], "{command}");
+            assert_eq!(args.objects, ["X", "Y"], "{command}");
         }
     }
 

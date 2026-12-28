@@ -177,7 +177,7 @@ fractal guide      every command on one page
 fractal auth       login | set | password | list | remove
 fractal system     list | test
 fractal package    tree | items | create
-fractal object     search | source | xml | info | show | outline | definition | versions | version | usages | kinds
+fractal object     search | source | xml | info | show | outline | definition | grep | versions | version | usages | kinds
 fractal table      data | metadata | set | insert | remove
 fractal query      <complete SELECT, or - for stdin>
 fractal run        --file <ABAP> --commit | --rollback
@@ -223,6 +223,12 @@ classes with the lines each is declared and implemented at, and `fractal object 
 --method NAME` reads just that method (`LCL_Y=>NAME` for a local class's), numbered with the
 lines of its source. `fractal object definition <OBJECT> --line 38 --symbol sum_of` says where a
 name used on that line is declared, and `--implementation` where it is implemented.
+
+`fractal object grep c_auth_spt c_auth_prd --object ZCL_SAMPLE --object BDEF:ZI_SAMPLE` finds
+text in source, any of several texts, literally and ignoring case unless `--regex` or
+`--case-sensitive`; `--package ZSAMPLE` searches a package and its subpackages instead. Each match
+names the method, form or event block it is in. A package search lists every object holding code
+it did not read, such as a function group, and then reports `complete: false`.
 
 `fractal object versions <OBJECT>` lists an object's versions with the request, its description and
 the author of each; `fractal object version <OBJECT> 00005 --diff active` shows what changed since.

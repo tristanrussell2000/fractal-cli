@@ -231,7 +231,7 @@ fn map_object_search_result(
     }
 }
 
-const fn version_name(version: VersionArg) -> &'static str {
+pub(super) const fn version_name(version: VersionArg) -> &'static str {
     match version {
         VersionArg::Active => "active",
         VersionArg::Inactive => "inactive",

@@ -83,6 +83,8 @@ mod sap_client;
 mod service_binding;
 #[path = "main/source.rs"]
 mod source;
+#[path = "main/source_grep.rs"]
+mod source_grep;
 #[path = "main/table_data.rs"]
 mod table_data;
 #[path = "main/table_metadata.rs"]

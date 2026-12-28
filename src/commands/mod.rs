@@ -22,6 +22,7 @@ pub mod journal;
 pub mod message;
 pub mod object;
 pub mod object_delete;
+pub mod object_grep;
 pub mod object_outline;
 pub mod object_show;
 pub mod object_versions;

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`fractal object grep` finds text in source**, in the objects you name (`--object`, repeated) or
+  in a package and its subpackages (`--package`). Several texts match any of them; matching is
+  literal and ignores case unless `--regex` or `--case-sensitive`. A class is searched in every
+  include it has. Each match gives the line, the method, form, module, function or event block it
+  is in, and whether the line is a comment; `--context N` adds lines around it. A package search
+  reads four sources at a time and says `complete: false`, naming each object it did not read,
+  when the package holds function groups, program includes, enhancements or other code Fractal
+  does not search yet. Agents had looped `object source` into `grep` in about 230 calls.
+
 ## 0.19.0
 
 ### Added

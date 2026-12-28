@@ -142,6 +142,16 @@ async fn run(cli: &Cli, output: OutputFormat) -> i32 {
             .await
         }
         Command::Object {
+            command: ObjectCommand::Grep(args),
+        } => {
+            run_and_print_with_async(
+                || commands::object_grep::object_grep(cli.profile.as_deref(), args),
+                commands::object_grep::print_object_grep,
+                output,
+            )
+            .await
+        }
+        Command::Object {
             command: ObjectCommand::Outline(args),
         } => {
             run_and_print_with_async(
