@@ -342,6 +342,14 @@ async fn run(cli: &Cli, output: OutputFormat) -> i32 {
             )
             .await
         }
+        Command::Docs(args) => {
+            run_and_print_with_async(
+                || commands::docs::docs(cli.profile.as_deref(), args),
+                commands::docs::print_docs,
+                output,
+            )
+            .await
+        }
         Command::Guide => {
             out!("{}", commands::guide::guide());
             0

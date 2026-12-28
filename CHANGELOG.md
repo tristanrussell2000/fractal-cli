@@ -19,6 +19,12 @@
   generated lines. Kinds without source compare their document without what each system stamps
   for itself (`changedAt`, `responsible` and the like). Two profiles on one system are refused.
   Agents had read the same object on two profiles and diffed it by hand about 25 times.
+- **`fractal docs` reads the system's own ABAP keyword documentation as text**, matching its
+  release. `fractal docs COMMIT ENTITIES` answers with the statement's page; a term without a page
+  of its own (`fractal docs determination`) with the pages it appears in, each with the name
+  `--page` reads it by. A page comes with its path and the pages it links to. It covers ABAP, RAP,
+  BDL and CDS statements, not CDS annotations. Agents had guessed page names in loops of
+  hand-written requests, or looked the topics up on the web, about 20 times.
 
 ## 0.19.0
 

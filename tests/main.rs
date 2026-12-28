@@ -27,6 +27,8 @@ mod class_run;
 mod closed_pipe;
 #[path = "main/ddic_type.rs"]
 mod ddic_type;
+#[path = "main/docs.rs"]
+mod docs;
 #[path = "main/edit_activation.rs"]
 mod edit_activation;
 #[path = "main/edit_check.rs"]

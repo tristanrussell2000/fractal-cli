@@ -68,6 +68,19 @@ pub enum Command {
     ///     fractal run --file fix.abap --commit
     #[command(verbatim_doc_comment)]
     Run(RunArgs),
+    /// Read the system's own ABAP keyword documentation, as text.
+    ///
+    ///     fractal docs COMMIT ENTITIES
+    ///     fractal docs determination
+    ///     fractal docs --page ABENBDL_DETERMINATIONS
+    ///
+    /// A statement or term with its own page answers with that page; anything
+    /// else with the pages it appears in, each with the name --page reads it
+    /// by. A page lists the pages it links to the same way. The documentation
+    /// comes from the system, so it matches its release. It covers ABAP, RAP,
+    /// BDL and CDS statements, not CDS annotations.
+    #[command(verbatim_doc_comment)]
+    Docs(DocsArgs),
     /// Read and change the messages of a message class (MSAG), one by one.
     ///
     ///     fractal message list ZSAMPLE_MESSAGES
@@ -983,6 +996,16 @@ pub struct TableSetArgs {
     /// delivery-class C or G table, ignored for an application table.
     #[arg(long)]
     pub(crate) transport: Option<String>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("what").required(true).args(["query", "page"])))]
+pub struct DocsArgs {
+    /// What to look up: a statement, keyword or term.
+    pub(crate) query: Vec<String>,
+    /// Read the page with this name, such as one from a hit list.
+    #[arg(long, value_name = "NAME", conflicts_with = "query")]
+    pub(crate) page: Option<String>,
 }
 
 #[derive(Debug, Args)]

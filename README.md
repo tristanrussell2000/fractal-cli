@@ -181,6 +181,7 @@ fractal object     search | source | xml | info | show | outline | definition | 
 fractal table      data | metadata | set | insert | remove
 fractal query      <complete SELECT, or - for stdin>
 fractal run        --file <ABAP> --commit | --rollback
+fractal docs       <keyword or term> | --page <NAME>
 fractal transport  list | find | show | create
 fractal role       show | find
 fractal user       show
@@ -305,6 +306,11 @@ commits on its own, and it covers the database only: an update task, a call or a
 happens. An exception the code does not catch rolls its work back and is reported with what was
 printed before it. A committed run is journaled with its code and output, as a record: `undo`
 cannot reverse it.
+
+`fractal docs COMMIT ENTITIES` reads the system's own ABAP keyword documentation, so it matches
+the release you are writing for. A statement or term with its own page answers with that page, as
+text with its path and links; anything else with the list of pages it appears in, which
+`fractal docs --page <NAME>` reads.
 
 An activated service binding is not yet a service. `fractal binding publish <SRVB>`
 registers it with the gateway, as OData V2 or V4 according to the binding, and confirms it by

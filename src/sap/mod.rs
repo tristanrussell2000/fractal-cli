@@ -14,6 +14,7 @@ pub mod client;
 pub mod ddic_fields;
 pub mod ddic_structure;
 pub mod ddic_type;
+pub mod docs;
 pub mod edit_session;
 pub mod editable_source;
 pub mod exec_class;
