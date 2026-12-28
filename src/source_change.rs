@@ -88,10 +88,7 @@ pub enum SourceChangePlanError {
     AnchorsOverlap { first: usize, second: usize },
     /// One pair of a patch with several, numbered from 1.
     #[error("find {pair}: {source}")]
-    InPair {
-        pair: usize,
-        source: Box<Self>,
-    },
+    InPair { pair: usize, source: Box<Self> },
 }
 
 impl SourceChangePlanError {
