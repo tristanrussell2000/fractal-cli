@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use fractal::sap::{adt_version::AdtVersion, class_include::ClassInclude};
 
 use crate::output::OutputFormat;
@@ -54,6 +54,20 @@ pub enum Command {
     },
     /// Run a complete `OpenSQL` SELECT statement.
     Query(QueryArgs),
+    /// Run ABAP you supply: the body of a method, with `out->write( )` to print.
+    ///
+    /// Off unless the profile allows it: `fractal auth set --allow-run true`.
+    /// The code runs in your executor class in `$TMP`, and ends with a commit
+    /// or a rollback, which you choose. Fractal cannot check or undo what it
+    /// changes: no namespace or package rule applies to it, and a committed
+    /// run is journaled as a record of its code and output, not as something
+    /// `undo` can reverse. A rollback covers the database only: an update
+    /// task, an outgoing call or a mail still happens.
+    ///
+    ///     fractal run --file fix.abap --rollback
+    ///     fractal run --file fix.abap --commit
+    #[command(verbatim_doc_comment)]
+    Run(RunArgs),
     /// Read and change the messages of a message class (MSAG), one by one.
     ///
     ///     fractal message list ZSAMPLE_MESSAGES
@@ -556,6 +570,9 @@ pub struct AuthSetArgs {
     /// Whether the `$TMP` scratch package stays editable regardless of --package.
     #[arg(long)]
     pub(crate) allow_temporary_package: Option<bool>,
+    /// Whether `fractal run` may execute ABAP on this system. Off until set.
+    #[arg(long)]
+    pub(crate) allow_run: Option<bool>,
     /// Make this the default profile, replacing the current default.
     #[arg(long, default_value_t = false)]
     pub(crate) default: bool,
@@ -869,6 +886,20 @@ pub struct TableSetArgs {
     /// delivery-class C or G table, ignored for an application table.
     #[arg(long)]
     pub(crate) transport: Option<String>,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("settle").required(true).args(["commit", "rollback"])))]
+pub struct RunArgs {
+    /// Read the code from this file, or - for stdin.
+    #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
+    pub(crate) file: String,
+    /// End with COMMIT WORK, and record the run in the journal.
+    #[arg(long)]
+    pub(crate) commit: bool,
+    /// End with ROLLBACK WORK. Refused when the code commits on its own.
+    #[arg(long)]
+    pub(crate) rollback: bool,
 }
 
 #[derive(Debug, Subcommand)]

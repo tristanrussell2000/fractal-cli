@@ -142,6 +142,7 @@ struct AuthProfileSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     edit_packages: Option<Vec<String>>,
     allow_temporary_package: bool,
+    allow_run: bool,
     /// Where a connection would take the password from: `environment`,
     /// `password_command`, `plaintext_file`, `os_keychain`, `missing`, or
     /// `unavailable` when the store could not be read.
@@ -193,6 +194,7 @@ pub fn auth_list() -> Result<AuthListResult, Reported> {
                 customer_namespaces: profile.customer_namespaces.clone(),
                 edit_packages: profile.edit_packages.clone(),
                 allow_temporary_package: profile.allow_temporary_package,
+                allow_run: profile.allow_run,
                 credential,
                 credential_variable,
                 credential_error,
@@ -221,6 +223,7 @@ pub struct AuthSetResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     edit_packages: Option<Vec<String>>,
     allow_temporary_package: bool,
+    allow_run: bool,
     restricts_packages: bool,
     /// The default profile as it stands after this command.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -254,6 +257,7 @@ pub fn auth_set(
 
     apply_edit_policy_args(profile, args);
     let policy = profile.edit_policy();
+    let allow_run = profile.allow_run;
 
     let is_new_default =
         args.default && set_default_profile(&mut loaded.config.default_profile, &name);
@@ -266,6 +270,7 @@ pub fn auth_set(
         customer_namespaces: policy.customer_namespaces.clone(),
         edit_packages: policy.edit_packages.clone(),
         allow_temporary_package: policy.allow_temporary_package,
+        allow_run,
         restricts_packages: policy.restricts_packages(),
         default_profile: loaded.config.default_profile.clone(),
         is_new_default,
@@ -300,6 +305,9 @@ fn apply_edit_policy_args(profile: &mut config::Profile, args: &AuthSetArgs) {
     }
     if let Some(allow) = args.allow_temporary_package {
         profile.allow_temporary_package = allow;
+    }
+    if let Some(allow) = args.allow_run {
+        profile.allow_run = allow;
     }
 }
 
@@ -480,6 +488,7 @@ pub fn auth_login(args: &LoginArgs) -> Result<AuthLoginResult, Reported> {
             args.namespace.clone()
         },
         password_command: args.password_command.clone(),
+        allow_run: false,
         edit_packages: (!args.package.is_empty()).then(|| args.package.clone()),
         allow_temporary_package: true,
     };
@@ -751,6 +760,9 @@ fn render_auth_list_readable(result: &AuthListResult) -> String {
                 "not allowed"
             }
         );
+        if profile.allow_run {
+            let _ = writeln!(output, "      fractal run: allowed");
+        }
     }
     output
 }
@@ -791,6 +803,15 @@ fn render_auth_set_readable(result: &AuthSetResult) -> String {
         output,
         "temporary package: {}",
         if result.allow_temporary_package {
+            "allowed"
+        } else {
+            "not allowed"
+        }
+    );
+    let _ = writeln!(
+        output,
+        "fractal run: {}",
+        if result.allow_run {
             "allowed"
         } else {
             "not allowed"
@@ -859,6 +880,7 @@ mod tests {
                     customer_namespaces: vec!["Z*".to_owned(), "Y*".to_owned()],
                     edit_packages: Some(vec!["ZAPP*".to_owned()]),
                     allow_temporary_package: true,
+                    allow_run: false,
                     credential: "environment".to_owned(),
                     credential_variable: Some("FRACTAL_PASSWORD_DEV".to_owned()),
                     credential_error: None,
@@ -872,6 +894,7 @@ mod tests {
                     customer_namespaces: Vec::new(),
                     edit_packages: None,
                     allow_temporary_package: false,
+                    allow_run: false,
                     credential: "missing".to_owned(),
                     credential_variable: None,
                     credential_error: Some("no password stored for profile 'qas'".to_owned()),
@@ -904,6 +927,7 @@ mod tests {
             customer_namespaces: vec!["Z*".to_owned()],
             edit_packages: Some(Vec::new()),
             allow_temporary_package: false,
+            allow_run: false,
             restricts_packages: true,
             default_profile: Some("dev".to_owned()),
             is_new_default: false,
@@ -924,6 +948,7 @@ mod tests {
             customer_namespaces: vec!["Z*".to_owned()],
             edit_packages: None,
             allow_temporary_package: true,
+            allow_run: false,
             restricts_packages: false,
             default_profile: Some("DEV".to_owned()),
             is_new_default: true,
@@ -959,6 +984,7 @@ mod tests {
             any_package: false,
             namespace: Vec::new(),
             allow_temporary_package: None,
+            allow_run: None,
             default: false,
         }
     }
@@ -992,6 +1018,7 @@ mod tests {
             insecure_tls: false,
             customer_namespaces: vec!["Z*".to_owned(), "Y*".to_owned()],
             password_command: Some("pass show sap/dev".to_owned()),
+            allow_run: false,
             edit_packages: None,
             allow_temporary_package: true,
         }

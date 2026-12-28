@@ -9,7 +9,7 @@
 use crate::adt_edit_mock::{AdtEditSession, SequentialResponses};
 use fractal::config::EditPolicy;
 use fractal::journal::entry::{
-    EntryRecord, EntryStatus, EntrySystem, MessageClassRef, MessageState, RecordedMessage,
+    EntryRecord, EntryStatus, EntrySystem, MessageState, ObjectRef, RecordedMessage,
 };
 use fractal::journal::recorder::Journal;
 use fractal::reportable_error::ReportableError;
@@ -171,7 +171,7 @@ async fn a_message_set_records_each_message_on_both_sides_of_the_write() {
 fn recorded_write(journal: &Journal) -> fractal::journal::entry::JournalEntry {
     let entry = journal
         .begin_message_write(
-            MessageClassRef {
+            ObjectRef {
                 name: "ZSAMPLE_MSG".to_owned(),
                 uri: CLASS_PATH.to_owned(),
             },

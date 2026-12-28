@@ -266,7 +266,8 @@ fn recorded_row(entry: &JournalEntry) -> Option<&RecordedRow> {
         EntryRecord::TableWrite { rows, .. } => rows.first(),
         EntryRecord::Activate { .. }
         | EntryRecord::Delete { .. }
-        | EntryRecord::MessageWrite { .. } => None,
+        | EntryRecord::MessageWrite { .. }
+        | EntryRecord::Run { .. } => None,
     }
 }
 
@@ -363,7 +364,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::journal::entry::{ContentRef, EntryStatus, EntrySystem, FieldChange, TableRef};
+    use crate::journal::entry::{ContentRef, EntryStatus, EntrySystem, FieldChange, ObjectRef};
 
     fn entry(status: EntryStatus, record: EntryRecord) -> JournalEntry {
         JournalEntry {
@@ -384,7 +385,7 @@ mod tests {
 
     fn rows(writes: Vec<RowWrite>) -> EntryRecord {
         EntryRecord::TableWrite {
-            table: TableRef {
+            table: ObjectRef {
                 name: "ZSAMPLE_RECORD".to_owned(),
                 uri: "/sap/bc/adt/ddic/tables/zsample_record".to_owned(),
             },

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`fractal run` runs ABAP you supply**, the body of a method with `out->write( )` to print, in
+  your executor class, and returns what it printed. Off until a profile allows it
+  (`auth set --allow-run true`). Every run says `--commit` or `--rollback`; a rollback is refused
+  when the code commits on its own. An uncaught exception rolls the work back and is reported with
+  what was printed before it, and a compile error with the line offset to your file. A committed
+  run is journaled with its code and output, which `undo` refuses to reverse. The guard asks
+  about every run and shows the person approving it the code. Agents had used unit tests as code
+  runners and hand-built ADT sessions to run one-off data fixes.
+
 ## 0.18.0
 
 ### Added

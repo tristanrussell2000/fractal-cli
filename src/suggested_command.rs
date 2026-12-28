@@ -278,6 +278,11 @@ pub mod writes {
     pub fn auth_allow_temporary_package() -> String {
         finish("fractal auth set --allow-temporary-package true")
     }
+
+    #[must_use]
+    pub fn auth_allow_run() -> String {
+        finish("fractal auth set --allow-run true")
+    }
 }
 
 fn finish(command: &str) -> String {

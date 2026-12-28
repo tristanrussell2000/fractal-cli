@@ -182,6 +182,10 @@ pub async fn object_undo(
     let entry = select_entry(journal.entries(), args)?;
     let policy = profile.edit_policy();
 
+    if matches!(entry.record, EntryRecord::Run { .. }) {
+        return Err(RunNotReversible(entry.id).into());
+    }
+
     if matches!(entry.record, EntryRecord::MessageWrite { .. }) {
         let result = undo_messages(
             &mut client,
@@ -359,6 +363,20 @@ fn select_entry(entries: &EntryStore, args: &UndoArgs) -> Result<JournalEntry, R
     })
 }
 
+/// A `fractal run` entry: a record of code, with nothing to put back.
+#[derive(Debug, thiserror::Error)]
+#[error("entry {0} records a `fractal run`, which cannot be undone")]
+struct RunNotReversible(String);
+
+impl ReportableError for RunNotReversible {
+    fn report(&self) -> Report {
+        Report::new("undo_run_not_reversible").with_hint(format!(
+            "Fractal does not know what the code changed. `fractal journal show {}` prints where its code and output are; reverse its effect with another run.",
+            self.0
+        ))
+    }
+}
+
 #[derive(Debug)]
 struct NothingSelected;
 
@@ -471,7 +489,8 @@ fn steps(plan: &UndoPlan) -> Vec<String> {
         // Unreachable: only an activation gets this far.
         EntryRecord::Delete { .. }
         | EntryRecord::TableWrite { .. }
-        | EntryRecord::MessageWrite { .. } => "content",
+        | EntryRecord::MessageWrite { .. }
+        | EntryRecord::Run { .. } => "content",
     };
     let short = |sha256: Option<&String>| {
         sha256.map_or_else(|| "empty".to_owned(), |sha256| sha256[..12].to_owned())

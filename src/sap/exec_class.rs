@@ -1,3 +1,8 @@
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::{
@@ -208,6 +213,21 @@ async fn active_source_matches(
     .await
     .map_err(|source| ExecClassError::ReadBack(Box::new(source)))?;
     Ok(same_source(&active.content, expected))
+}
+
+static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// A token unique to one write, compiled into the executor and echoed back.
+pub(super) fn new_run_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let sequence = RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let digest = Sha256::digest(format!("{}-{nanos}-{sequence}", std::process::id()));
+    digest.iter().take(8).fold(String::new(), |mut id, byte| {
+        let _ = write!(id, "{byte:02x}");
+        id
+    })
 }
 
 #[cfg(test)]

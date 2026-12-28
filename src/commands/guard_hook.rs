@@ -12,6 +12,8 @@
 //! thing, not an agent hiding what it is doing. Nothing here is a security
 //! boundary.
 
+use std::path::Path;
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -56,8 +58,11 @@ pub fn guard_hook(args: &GuardHookArgs) {
     }
 
     let command = command_from_payload(&payload);
+    let cwd = serde_json::from_str::<Value>(&payload)
+        .ok()
+        .and_then(|value| value.get("cwd").and_then(Value::as_str).map(str::to_owned));
     let decision = command.map_or(HookDecision::NoOpinion, |command| {
-        decide(&command, args.no_ask)
+        decide(&command, args.no_ask, cwd.as_deref().map(Path::new))
     });
 
     if let Some(rendered) = render_decision(&decision) {
@@ -84,13 +89,14 @@ fn command_from_payload(payload: &str) -> Option<String> {
     )
 }
 
-/// Matches a command string against the rules.
+/// Matches a command string against the rules. `cwd` is where a relative
+/// `fractal run --file` is read from.
 ///
 /// `no_ask` is for harnesses that parse the `ask` decision but cannot act on
 /// it: those rules become no opinion, because a decision the harness will
 /// silently drop is worse than an honest gap.
 #[must_use]
-pub fn decide(command: &str, no_ask: bool) -> HookDecision {
+pub fn decide(command: &str, no_ask: bool, cwd: Option<&Path>) -> HookDecision {
     for segment in shell_segments(command) {
         let Some(invocation) = fractal_invocation(segment) else {
             continue;
@@ -102,8 +108,13 @@ pub fn decide(command: &str, no_ask: bool) -> HookDecision {
             ));
         }
         if !no_ask && let Some(rule) = matching_rule(&invocation, ASKED) {
+            let code = if rule == "fractal run" {
+                run_code(&invocation, cwd)
+            } else {
+                String::new()
+            };
             return HookDecision::Ask(format!(
-                "`{rule}` {}.{} This project's Fractal guard asks before it runs.",
+                "`{rule}` {}.{} This project's Fractal guard asks before it runs.{code}",
                 what_it_changes(rule),
                 unjournalled_note(&invocation)
             ));
@@ -133,6 +144,9 @@ fn what_it_changes(rule: &str) -> &'static str {
         "fractal internal class-run" => {
             "runs a class's ABAP code in SAP, which can change any data the user may"
         }
+        "fractal run" => {
+            "runs ABAP in SAP that can change any data the user may, and Fractal cannot check or undo what it changes"
+        }
         _ => "changes a SAP system",
     }
 }
@@ -151,6 +165,52 @@ fn unjournalled_note(invocation: &[String]) -> &'static str {
     } else {
         ""
     }
+}
+
+/// The most of a run's code shown to the person approving it.
+const RUN_LINES_SHOWN: usize = 40;
+
+/// How a `fractal run` ends, and its code, for the person approving it: they
+/// approve the code, not a file name.
+fn run_code(invocation: &[String], cwd: Option<&Path>) -> String {
+    let settle = if invocation.iter().any(|word| word == "--commit") {
+        " It ends with --commit: what the code changes stays changed."
+    } else {
+        " It ends with --rollback: database changes are rolled back, but update tasks, calls and mail still happen."
+    };
+    let file = invocation
+        .iter()
+        .position(|word| word == "--file")
+        .and_then(|at| invocation.get(at + 1))
+        .map(String::as_str)
+        .or_else(|| {
+            invocation
+                .iter()
+                .find_map(|word| word.strip_prefix("--file="))
+        })
+        .map(|file| file.trim_matches(['"', '\'']));
+    let shown = match file {
+        None => String::new(),
+        Some("-") => " The code comes from stdin, so it cannot be shown here.".to_owned(),
+        Some(file) => {
+            let path = cwd.map_or_else(|| Path::new(file).to_path_buf(), |cwd| cwd.join(file));
+            std::fs::read_to_string(&path).map_or_else(
+                |_| format!(" Its code, {file}, could not be read here."),
+                |code| {
+                    let lines = code.lines().collect::<Vec<_>>();
+                    let more = lines.len().saturating_sub(RUN_LINES_SHOWN);
+                    let shown = lines[..lines.len().min(RUN_LINES_SHOWN)].join("\n");
+                    let rest = if more > 0 {
+                        format!("\n... {more} more line(s)")
+                    } else {
+                        String::new()
+                    };
+                    format!(" The code, from {file}:\n\n{shown}{rest}")
+                },
+            )
+        }
+    };
+    format!("{settle}{shown}")
 }
 
 /// Splits a shell command on the separators that start a new command, so that
@@ -249,18 +309,75 @@ mod tests {
     }
 
     #[test]
+    fn a_run_is_asked_about_and_the_person_sees_its_code() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("fix.abap"),
+            "UPDATE zsample SET flag = 'X'.\n",
+        )
+        .unwrap();
+        let HookDecision::Ask(reason) = decide(
+            "fractal run --file fix.abap --commit",
+            false,
+            Some(dir.path()),
+        ) else {
+            panic!("a run is asked about");
+        };
+        assert!(
+            reason.contains("--commit: what the code changes stays changed"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("UPDATE zsample SET flag = 'X'."),
+            "{reason}"
+        );
+
+        let HookDecision::Ask(stdin) = decide("fractal run --file - --rollback", false, None)
+        else {
+            panic!("a run is asked about");
+        };
+        assert!(
+            stdin.contains("from stdin, so it cannot be shown"),
+            "{stdin}"
+        );
+        assert!(stdin.contains("--rollback"), "{stdin}");
+    }
+
+    #[test]
+    fn a_long_run_shows_its_first_lines_and_counts_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = (1..=45)
+            .map(|n| format!("x = {n}."))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(dir.path().join("long.abap"), code).unwrap();
+        let HookDecision::Ask(reason) = decide(
+            "fractal run --file=long.abap --rollback",
+            false,
+            Some(dir.path()),
+        ) else {
+            panic!("a run is asked about");
+        };
+        assert!(
+            reason.contains("x = 40.") && !reason.contains("x = 41."),
+            "{reason}"
+        );
+        assert!(reason.ends_with("... 5 more line(s)"), "{reason}");
+    }
+
+    #[test]
     fn denies_the_delete_verb() {
-        let decision = decide("fractal delete --type CLAS --name ZCL_SAMPLE", false);
+        let decision = decide("fractal delete --type CLAS --name ZCL_SAMPLE", false, None);
         assert!(matches!(decision, HookDecision::Deny(_)));
     }
 
     #[test]
     fn asks_about_a_write_unless_the_harness_cannot_ask() {
         let command = "fractal edit set --type PROG --name ZSAMPLE --source-file x.abap";
-        assert!(matches!(decide(command, false), HookDecision::Ask(_)));
+        assert!(matches!(decide(command, false, None), HookDecision::Ask(_)));
         // Codex parses `ask` but does not act on it, so emitting one would be a
         // decision the harness silently drops. An honest gap beats that.
-        assert_eq!(decide(command, true), HookDecision::NoOpinion);
+        assert_eq!(decide(command, true, None), HookDecision::NoOpinion);
     }
 
     #[test]
@@ -286,7 +403,11 @@ mod tests {
             "fractal journal list",
             "fractal journal show 20260909T201150.262Z",
         ] {
-            assert_eq!(decide(command, false), HookDecision::NoOpinion, "{command}");
+            assert_eq!(
+                decide(command, false, None),
+                HookDecision::NoOpinion,
+                "{command}"
+            );
         }
     }
 
@@ -311,7 +432,7 @@ mod tests {
                 "runs a class's ABAP",
             ),
         ] {
-            let HookDecision::Ask(reason) = decide(command, false) else {
+            let HookDecision::Ask(reason) = decide(command, false, None) else {
                 panic!("expected an ask for {command}");
             };
             assert!(reason.contains(expected), "{command}: {reason}");
@@ -322,13 +443,13 @@ mod tests {
     fn a_reason_says_what_the_command_actually_changes() {
         // The reason is the only thing a person reads before deciding, so a
         // rule that touches no SAP system must not claim to.
-        let HookDecision::Ask(reason) = decide("fractal journal clear", false) else {
+        let HookDecision::Ask(reason) = decide("fractal journal clear", false, None) else {
             panic!("expected an ask");
         };
         assert!(!reason.contains("changes a SAP system"), "{reason}");
         assert!(reason.contains("local record"), "{reason}");
 
-        let HookDecision::Ask(credentials) = decide("fractal auth login", false) else {
+        let HookDecision::Ask(credentials) = decide("fractal auth login", false, None) else {
             panic!("expected an ask");
         };
         assert!(credentials.contains("credentials"), "{credentials}");
@@ -344,7 +465,7 @@ mod tests {
             "fractal journal clear --older-than 0",
         ] {
             assert!(
-                matches!(decide(command, false), HookDecision::Ask(_)),
+                matches!(decide(command, false, None), HookDecision::Ask(_)),
                 "{command}"
             );
         }
@@ -358,17 +479,17 @@ mod tests {
             "fractal package create --name ZSAMPLE_PKG --description x --transport A4HK900123",
         ] {
             assert!(
-                matches!(decide(command, false), HookDecision::Ask(_)),
+                matches!(decide(command, false, None), HookDecision::Ask(_)),
                 "{command}"
             );
         }
         assert!(matches!(
-            decide("fractal binding show ZSAMPLE_UI_O4", false),
+            decide("fractal binding show ZSAMPLE_UI_O4", false, None),
             HookDecision::NoOpinion
         ));
         // Deleting a package goes through the refused verb like any delete.
         assert!(matches!(
-            decide("fractal delete --type DEVC --name ZSAMPLE_PKG", false),
+            decide("fractal delete --type DEVC --name ZSAMPLE_PKG", false, None),
             HookDecision::Deny(_)
         ));
     }
@@ -381,15 +502,18 @@ mod tests {
         let HookDecision::Ask(reason) = decide(
             "fractal edit activate --type PROG --name ZSAMPLE --no-journal",
             false,
+            None,
         ) else {
             panic!("expected an ask");
         };
         assert!(reason.contains("--no-journal"), "{reason}");
         assert!(reason.contains("no way back"), "{reason}");
 
-        let HookDecision::Ask(plain) =
-            decide("fractal edit activate --type PROG --name ZSAMPLE", false)
-        else {
+        let HookDecision::Ask(plain) = decide(
+            "fractal edit activate --type PROG --name ZSAMPLE",
+            false,
+            None,
+        ) else {
             panic!("expected an ask");
         };
         assert!(!plain.contains("--no-journal"), "{plain}");
@@ -397,12 +521,13 @@ mod tests {
 
     #[test]
     fn updating_fractal_is_asked_about_and_checking_is_not() {
-        let HookDecision::Ask(reason) = decide("fractal self update --to 0.13.0", false) else {
+        let HookDecision::Ask(reason) = decide("fractal self update --to 0.13.0", false, None)
+        else {
             panic!("expected an ask");
         };
         assert!(reason.contains("runs it over this copy of Fractal"));
         assert!(matches!(
-            decide("fractal self check", false),
+            decide("fractal self check", false, None),
             HookDecision::NoOpinion
         ));
     }
@@ -416,12 +541,17 @@ mod tests {
         assert!(matches!(
             decide(
                 "fractal delete --type CLAS --name ZCL_SAMPLE --dry-run",
-                false
+                false,
+                None
             ),
             HookDecision::Deny(_)
         ));
         assert!(matches!(
-            decide("fractal undo --type PROG --name ZSAMPLE --dry-run", false),
+            decide(
+                "fractal undo --type PROG --name ZSAMPLE --dry-run",
+                false,
+                None
+            ),
             HookDecision::Ask(_)
         ));
     }
@@ -440,7 +570,7 @@ mod tests {
             "(fractal delete --type CLAS --name ZCL_SAMPLE)",
         ] {
             assert!(
-                matches!(decide(command, false), HookDecision::Deny(_)),
+                matches!(decide(command, false, None), HookDecision::Deny(_)),
                 "{command}"
             );
         }
@@ -451,22 +581,22 @@ mod tests {
         // `notfractal` is not us, and a rule for `delete` must not catch a verb
         // that merely starts with it.
         assert_eq!(
-            decide("notfractal delete --type CLAS", false),
+            decide("notfractal delete --type CLAS", false, None),
             HookDecision::NoOpinion
         );
         assert_eq!(
-            decide("fractal deletex --type CLAS", false),
+            decide("fractal deletex --type CLAS", false, None),
             HookDecision::NoOpinion
         );
         // A word that contains the verb elsewhere is not an invocation of it.
         assert_eq!(
-            decide("fractal object search 'delete'", false),
+            decide("fractal object search 'delete'", false, None),
             HookDecision::NoOpinion
         );
         // A flag's *value* must not be mistaken for the subcommand either way:
         // this one is a search, not a delete.
         assert_eq!(
-            decide("fractal object search 'Z*' --kind delete", false),
+            decide("fractal object search 'Z*' --kind delete", false, None),
             HookDecision::NoOpinion
         );
     }
@@ -480,7 +610,7 @@ mod tests {
             "fractal --profile qas --output json delete --name X",
         ] {
             assert!(
-                matches!(decide(command, false), HookDecision::Deny(_)),
+                matches!(decide(command, false, None), HookDecision::Deny(_)),
                 "{command}"
             );
         }
@@ -488,7 +618,8 @@ mod tests {
 
     #[test]
     fn renders_the_documented_decision_shape() {
-        let rendered = render_decision(&decide("fractal delete --name X", false)).expect("denies");
+        let rendered =
+            render_decision(&decide("fractal delete --name X", false, None)).expect("denies");
         let value: Value = serde_json::from_str(&rendered).unwrap();
 
         assert_eq!(

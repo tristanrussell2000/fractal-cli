@@ -88,6 +88,11 @@ pub struct Profile {
         skip_serializing_if = "is_default_allow_temporary_package"
     )]
     pub allow_temporary_package: bool,
+    /// Whether `fractal run` may execute ABAP on this system. Off unless set:
+    /// no rule Fractal applies to its own writes can reach code it did not
+    /// write.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_run: bool,
 }
 
 /// SAP's per-user local package. Objects in it are never transported.
@@ -334,6 +339,7 @@ mod tests {
             username: "developer".to_owned(),
             insecure_tls: false,
             password_command: None,
+            allow_run: false,
             edit_packages: None,
             allow_temporary_package: true,
             customer_namespaces: vec!["Z*".to_owned(), "Y*".to_owned()],

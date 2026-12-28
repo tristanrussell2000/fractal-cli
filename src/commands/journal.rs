@@ -391,6 +391,12 @@ fn content_paths(entry: &JournalEntry, blobs: &BlobStore) -> Vec<JournalContentP
             }
         }
         EntryRecord::MessageWrite { .. } => {}
+        EntryRecord::Run { code, output, .. } => {
+            paths.push((None, "code", code));
+            if let Some(output) = output {
+                paths.push((None, "output", output));
+            }
+        }
         EntryRecord::TableWrite { rows, .. } => {
             for (index, row) in rows.iter().enumerate() {
                 let label = Some(format!("row {}", index + 1));
@@ -562,6 +568,10 @@ pub fn print_journal_show(result: &JournalShowOutput, output: OutputFormat) {
         EntryRecord::TableWrite { rows, .. } => rendered.push_str(&render_row_writes(rows)),
         EntryRecord::MessageWrite { messages, .. } => {
             rendered.push_str(&render_message_writes(messages));
+        }
+        EntryRecord::Run { .. } => {
+            rendered
+                .push_str("a run cannot be undone: Fractal does not know what its code changed\n");
         }
         EntryRecord::Activate { .. } | EntryRecord::Delete { .. } => {}
     }

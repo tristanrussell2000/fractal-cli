@@ -31,6 +31,7 @@ fn profile(base_url: String) -> Profile {
         username: "developer".to_owned(),
         insecure_tls: false,
         password_command: None,
+        allow_run: false,
         edit_packages: None,
         allow_temporary_package: true,
         customer_namespaces: vec!["Z*".to_owned()],

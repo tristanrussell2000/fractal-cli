@@ -29,6 +29,7 @@ pub mod package;
 pub mod package_lifecycle;
 pub mod query;
 pub mod role;
+pub mod run;
 pub mod self_update;
 pub mod system;
 pub mod table;

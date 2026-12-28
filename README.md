@@ -180,6 +180,7 @@ fractal package    tree | items | create
 fractal object     search | source | xml | info | show | outline | definition | versions | version | usages | kinds
 fractal table      data | metadata | set | insert | remove
 fractal query      <complete SELECT, or - for stdin>
+fractal run        --file <ABAP> --commit | --rollback
 fractal transport  list | find | show | create
 fractal role       show | find
 fractal user       show
@@ -285,6 +286,15 @@ value, `*`, a pattern, a range or an org level. `fractal role show <ROLE>` gives
 values, and `fractal user show <USER>` a user's locks, validity, last logon and roles. All three only
 read.
 
+`fractal run --file fix.abap --rollback` runs ABAP you wrote, as the body of a method with
+`out->write( )` to print, and returns what it printed. It is off until a profile allows it with
+`fractal auth set --allow-run true`, because nothing Fractal checks on its own writes can reach code
+it did not write. Every run ends with `--commit` or `--rollback`. A rollback is refused when the code
+commits on its own, and it covers the database only: an update task, a call or a mail still
+happens. An exception the code does not catch rolls its work back and is reported with what was
+printed before it. A committed run is journaled with its code and output, as a record: `undo`
+cannot reverse it.
+
 An activated service binding is not yet a service. `fractal binding publish <SRVB>`
 registers it with the gateway, as OData V2 or V4 according to the binding, and confirms it by
 reading the registration back; `binding unpublish` reverses it, and `binding show` reports the
@@ -379,7 +389,9 @@ alone, and merges into an existing settings file without removing anything alrea
 `fractal undo` and `fractal journal clear` are on the ask list — the first publishes a version,
 the second destroys the only record of what was replaced — and so are `fractal binding publish`
 and `unpublish`, the table row writes (`table set`, `insert`, `remove`, dry runs included, since the
-rules do not look for `--execute`), and `fractal internal class-run`, which runs ABAP.
+rules do not look for `--execute`), `fractal internal class-run`, and `fractal run`, which run
+ABAP. For `fractal run` the hook's reason shows the person approving it the first 40 lines of the
+code, and whether it commits.
 
 Each command gets two rules in Claude Code, so that `fractal --profile DEV delete` is caught like
 `fractal delete`. The second also stops a read that has such a word on its own after a leading

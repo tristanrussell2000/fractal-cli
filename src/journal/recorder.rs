@@ -26,8 +26,8 @@ use std::path::PathBuf;
 use super::JournalError;
 use super::blobs::BlobStore;
 use super::entry::{
-    ActivationImages, ContentRef, EntryRecord, EntryStatus, EntrySystem, JournalEntry,
-    MessageClassRef, RecordedMessage, RecordedObject, RecordedRow, RowWrite, Stream, TableRef,
+    ActivationImages, ContentRef, EntryRecord, EntryStatus, EntrySystem, JournalEntry, ObjectRef,
+    RecordedMessage, RecordedObject, RecordedRow, RowWrite, Stream,
 };
 use super::paths;
 use super::store::EntryStore;
@@ -202,7 +202,7 @@ impl Journal {
     /// Returns [`JournalError`] when a blob or the entry cannot be written.
     pub fn begin_table_write(
         &self,
-        table: TableRef,
+        table: ObjectRef,
         rows: Vec<(RowWrite, Option<String>)>,
         transport: Option<String>,
     ) -> Result<JournalEntry, JournalError> {
@@ -236,7 +236,7 @@ impl Journal {
     /// Returns [`JournalError`] when the entry cannot be written.
     pub fn begin_message_write(
         &self,
-        class: MessageClassRef,
+        class: ObjectRef,
         messages: Vec<RecordedMessage>,
         transport: Option<String>,
     ) -> Result<JournalEntry, JournalError> {
@@ -246,6 +246,45 @@ impl Journal {
             EntryRecord::MessageWrite { class, messages },
             &[],
         )
+    }
+
+    /// Records ABAP about to run and commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] when a blob or the entry cannot be written.
+    pub fn begin_run(&self, executor: ObjectRef, code: &str) -> Result<JournalEntry, JournalError> {
+        let stored = self.store(Some(code))?;
+        self.create(
+            None,
+            None,
+            EntryRecord::Run {
+                executor,
+                code: stored,
+                output: None,
+            },
+            &[code.to_owned()],
+        )
+    }
+
+    /// Records that a run finished, with what it printed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] when a blob or the entry cannot be written.
+    pub fn run_succeeded(
+        &self,
+        mut entry: JournalEntry,
+        output: &str,
+    ) -> Result<JournalEntry, JournalError> {
+        if let EntryRecord::Run {
+            output: recorded, ..
+        } = &mut entry.record
+        {
+            *recorded = Some(self.store(Some(output))?);
+        }
+        entry.status = EntryStatus::Succeeded;
+        self.resolve(entry, &[output.to_owned()])
     }
 
     /// Records that a table write landed, with each row re-read after it.
@@ -624,7 +663,7 @@ mod tests {
         };
         let entry = journal
             .begin_table_write(
-                TableRef {
+                ObjectRef {
                     name: "ZSAMPLE_T".to_owned(),
                     uri: "/sap/bc/adt/ddic/tables/zsample_t".to_owned(),
                 },

@@ -29,7 +29,7 @@ use super::{
 use crate::config::EditPolicy;
 use crate::journal::JournalError;
 use crate::journal::entry::{
-    EntryRecord, EntryStatus, JournalEntry, MessageClassRef, MessageState, RecordedMessage,
+    EntryRecord, EntryStatus, JournalEntry, MessageState, ObjectRef, RecordedMessage,
 };
 use crate::journal::recorder::{AfterImages, Journal};
 use crate::reportable_error::{Report, ReportableError};
@@ -412,7 +412,7 @@ async fn write_under_lock(
         return write_and_verify(sap, identity, lock, &locked, plan).await;
     };
     let entry = journal.begin_message_write(
-        MessageClassRef {
+        ObjectRef {
             name: locked.name.clone(),
             uri: identity.object_uri.clone(),
         },

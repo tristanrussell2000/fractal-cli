@@ -1,15 +1,14 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::{
     client::SapClient,
     editable_source::EditableAdtObjectType,
-    exec_class::{ExecClassError, executor_class_name, rerun_executor, run_generated_source},
+    exec_class::{
+        ExecClassError, executor_class_name, new_run_id, rerun_executor, run_generated_source,
+    },
     executor_lock::{ExecutorLockError, lock_executor},
     table::{
         QueryOptions, TableError, TableFieldMetadata, TableMetadata, TableMetadataOptions,
@@ -19,7 +18,7 @@ use super::{
 };
 use crate::config::EditPolicy;
 use crate::journal::JournalError;
-use crate::journal::entry::{FieldChange as JournalFieldChange, RowOperation, RowWrite, TableRef};
+use crate::journal::entry::{FieldChange as JournalFieldChange, ObjectRef, RowOperation, RowWrite};
 use crate::journal::recorder::Journal;
 use crate::pattern::glob_matches;
 use crate::reportable_error::{Report, ReportableError};
@@ -1187,21 +1186,6 @@ impl ReportableError for TableWriteRunError {
     }
 }
 
-static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-/// A token unique to one write, compiled into the executor and echoed back.
-fn new_run_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let sequence = RUN_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let digest = Sha256::digest(format!("{}-{nanos}-{sequence}", std::process::id()));
-    digest.iter().take(8).fold(String::new(), |mut id, byte| {
-        let _ = write!(id, "{byte:02x}");
-        id
-    })
-}
-
 /// Refuses an envelope printed by another write's source.
 ///
 /// # Errors
@@ -1496,8 +1480,8 @@ async fn read_row(
 ///
 /// A table is a real ADT object with a real URI, so the entry needs no new kind
 /// of target: what is new is the operation, and the row's key lives in it.
-fn entry_object(table: &str) -> TableRef {
-    TableRef {
+fn entry_object(table: &str) -> ObjectRef {
+    ObjectRef {
         name: table.to_owned(),
         uri: EditableAdtObjectType::Table.object_uri(table),
     }

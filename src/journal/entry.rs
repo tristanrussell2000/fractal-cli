@@ -198,14 +198,23 @@ pub enum EntryRecord {
     /// records them together — an entry covering part of a change would report
     /// a successful undo having reversed only some of it.
     TableWrite {
-        table: TableRef,
+        table: ObjectRef,
         rows: Vec<RecordedRow>,
     },
     /// One `message set`'s messages. Written live: a message class has no
     /// inactive layer.
     MessageWrite {
-        class: MessageClassRef,
+        class: ObjectRef,
         messages: Vec<RecordedMessage>,
+    },
+    /// One committed `fractal run`: the code, and what it printed. A record,
+    /// not a before-image: Fractal cannot know what the code changed, so it
+    /// cannot be undone.
+    Run {
+        executor: ObjectRef,
+        code: ContentRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<ContentRef>,
     },
 }
 
@@ -470,17 +479,13 @@ pub struct ActivationImages {
     pub active_after: Option<ContentRef>,
 }
 
-/// The table a row write addressed. Not a [`RecordedObject`]: its content is
-/// rows, not the table's definition.
+/// The object an entry addressed, by name and ADT URI.
+///
+/// The table of a row write, the class of a message write, the executor of a
+/// run. Not a [`RecordedObject`]: what these entries record is not the
+/// object's source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TableRef {
-    pub name: String,
-    pub uri: String,
-}
-
-/// The message class a message write addressed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MessageClassRef {
+pub struct ObjectRef {
     pub name: String,
     pub uri: String,
 }
@@ -556,6 +561,7 @@ impl EntryRecord {
             Self::Delete { .. } => "delete",
             Self::TableWrite { .. } => "table_write",
             Self::MessageWrite { .. } => "message_write",
+            Self::Run { .. } => "run",
         }
     }
 
@@ -567,6 +573,7 @@ impl EntryRecord {
             Self::Delete { object, .. } => object.uri(),
             Self::TableWrite { table, .. } => &table.uri,
             Self::MessageWrite { class, .. } => &class.uri,
+            Self::Run { executor, .. } => &executor.uri,
         }
     }
 
@@ -577,6 +584,7 @@ impl EntryRecord {
             Self::Delete { object, .. } => object.name(),
             Self::TableWrite { table, .. } => &table.name,
             Self::MessageWrite { class, .. } => &class.name,
+            Self::Run { executor, .. } => &executor.name,
         }
     }
 
@@ -587,6 +595,7 @@ impl EntryRecord {
             Self::Delete { object, .. } => object.family().repository_kind(),
             Self::TableWrite { .. } => RepositoryKind::Tabl,
             Self::MessageWrite { .. } => RepositoryKind::Msag,
+            Self::Run { .. } => RepositoryKind::Clas,
         }
     }
 
@@ -630,6 +639,10 @@ impl EntryRecord {
                 .flatten()
                 .collect(),
             Self::MessageWrite { .. } => Vec::new(),
+            Self::Run { code, output, .. } => [Some(code), output.as_ref()]
+                .into_iter()
+                .flatten()
+                .collect(),
         };
         refs.into_iter().filter_map(ContentRef::sha256).collect()
     }
@@ -654,7 +667,8 @@ impl JournalEntry {
             EntryRecord::Activate { object, .. } => object.stream(stream),
             EntryRecord::Delete { .. }
             | EntryRecord::TableWrite { .. }
-            | EntryRecord::MessageWrite { .. } => None,
+            | EntryRecord::MessageWrite { .. }
+            | EntryRecord::Run { .. } => None,
         }
     }
 
@@ -665,7 +679,8 @@ impl JournalEntry {
             EntryRecord::Delete { object, .. } => object.stream(stream),
             EntryRecord::Activate { .. }
             | EntryRecord::TableWrite { .. }
-            | EntryRecord::MessageWrite { .. } => None,
+            | EntryRecord::MessageWrite { .. }
+            | EntryRecord::Run { .. } => None,
         }
     }
 
@@ -695,7 +710,8 @@ impl JournalEntry {
             EntryRecord::Activate { undo_progress, .. } => *undo_progress,
             EntryRecord::Delete { .. }
             | EntryRecord::TableWrite { .. }
-            | EntryRecord::MessageWrite { .. } => None,
+            | EntryRecord::MessageWrite { .. }
+            | EntryRecord::Run { .. } => None,
         }
     }
 }
@@ -823,7 +839,7 @@ mod tests {
             description: None,
         });
         let rows = entry(EntryRecord::TableWrite {
-            table: TableRef {
+            table: ObjectRef {
                 name: "ZSAMPLE_T".to_owned(),
                 uri: "/sap/bc/adt/ddic/tables/zsample_t".to_owned(),
             },
@@ -893,7 +909,7 @@ mod tests {
             after: after.map(sha),
         };
         let entry = entry(EntryRecord::TableWrite {
-            table: TableRef {
+            table: ObjectRef {
                 name: "ZSAMPLE_T".to_owned(),
                 uri: "/sap/bc/adt/ddic/tables/zsample_t".to_owned(),
             },
