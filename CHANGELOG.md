@@ -12,6 +12,13 @@
   reads four sources at a time and says `complete: false`, naming each object it did not read,
   when the package holds function groups, program includes, enhancements or other code Fractal
   does not search yet. Agents had looped `object source` into `grep` in about 230 calls.
+- **`fractal object compare OBJECT... --with PROFILE`** compares objects on this profile's system
+  with another's. Each is `identical`, `layout_only`, `different` with a unified diff, or `missing`
+  on a named side; a class is compared include by include. Layout is blank lines, trailing
+  whitespace and letter case outside string literals, which systems write differently for SAP's
+  generated lines. Kinds without source compare their document without what each system stamps
+  for itself (`changedAt`, `responsible` and the like). Two profiles on one system are refused.
+  Agents had read the same object on two profiles and diffed it by hand about 25 times.
 
 ## 0.19.0
 

@@ -905,6 +905,22 @@ pub enum ObjectCommand {
     /// where-used index instead.
     #[command(verbatim_doc_comment)]
     Grep(GrepArgs),
+    /// Compare objects on this profile's system with another system's.
+    ///
+    ///     fractal object compare ZCL_SAMPLE --with QAS
+    ///     fractal object compare CLAS:ZCL_SAMPLE DDLS:ZI_SAMPLE DTEL:ZSAMPLE_STATUS --with QAS
+    ///
+    /// Each object is `identical`, `layout_only`, `different` (with a diff),
+    /// or `missing` on one side. Layout is blank lines, trailing whitespace,
+    /// and letter case on lines without a string literal: systems lay out
+    /// SAP's generated lines differently. A class is compared include by
+    /// include. Kinds without source compare their document, leaving out
+    /// what each system stamps for itself, such as `changedAt`.
+    ///
+    /// Two profiles on one system share its repository, so comparing them is
+    /// refused.
+    #[command(verbatim_doc_comment)]
+    Compare(CompareArgs),
     /// List known repository kinds with plain-text descriptions.
     Kinds,
 }
@@ -1733,6 +1749,19 @@ pub struct XmlArgs {
     /// notes go to stderr. Takes precedence over --output.
     #[arg(long, default_value_t = false, conflicts_with_all = ["offset", "limit"])]
     pub(crate) raw: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct CompareArgs {
+    /// The objects: each an ADT URI, TYPE:NAME, or name.
+    #[arg(required = true, value_name = "OBJECT")]
+    pub(crate) objects: Vec<String>,
+    /// The profile of the other system.
+    #[arg(long, value_name = "PROFILE")]
+    pub(crate) with: String,
+    /// Stored version to compare, on both systems.
+    #[arg(long, value_enum, default_value = "active")]
+    pub(crate) version: VersionArg,
 }
 
 #[derive(Debug, Args)]

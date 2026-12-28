@@ -161,7 +161,7 @@ pub async fn object_grep(
 }
 
 /// What a resolved URI searches: a class include's URI searches its class.
-fn target(uri: &str) -> GrepTarget {
+pub(super) fn target(uri: &str) -> GrepTarget {
     let uri = ClassInclude::split_source_uri(uri).map_or(uri, |(class, _)| class);
     GrepTarget::from_uri(uri).unwrap_or_else(|| GrepTarget {
         kind: RepositoryKind::Other,

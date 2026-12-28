@@ -3,7 +3,7 @@
 //! SAP's own source search needs a text index most systems lack, so each
 //! source is read and matched here, line by line.
 
-use futures::{StreamExt, stream};
+use futures::future::{join_all, try_join_all};
 use regex::{Regex, RegexBuilder};
 use thiserror::Error;
 
@@ -13,12 +13,11 @@ use super::{
     client::SapClient,
     object_source::{ObjectSourceError, listed_class_includes},
     package::{PackageError, PackageFailure, PackageItemsOptions, get_package_items},
+    read_limit::ReadLimit,
     repository_kind::RepositoryKind,
 };
 use crate::reportable_error::{Report, ReportableError};
 use crate::source_change::to_lf;
-
-const READ_CONCURRENCY: usize = 4;
 
 #[derive(Debug, Error)]
 pub enum SourceGrepError {
@@ -354,7 +353,8 @@ pub struct GrepResult {
     pub packages_failed: Vec<PackageFailure>,
 }
 
-/// Searches the source of each target, a few reads at a time.
+/// Searches the source of each target, every read started at once under one
+/// cap on reads in flight. The answer keeps the order of `targets`.
 pub async fn grep_objects(
     sap: &SapClient,
     targets: Vec<GrepTarget>,
@@ -381,18 +381,14 @@ pub async fn grep_objects(
         }
     }
     result.objects_searched = readable.len();
-    let mut searched: Vec<(usize, Searched)> = stream::iter(readable.into_iter().enumerate())
-        .map(|(index, target)| async move {
-            (
-                index,
-                search_one(sap, target, pattern, version, context).await,
-            )
-        })
-        .buffer_unordered(READ_CONCURRENCY)
-        .collect()
-        .await;
-    searched.sort_by_key(|(index, _)| *index);
-    for (_, outcome) in searched {
+    let limit = ReadLimit::new();
+    let searched = join_all(
+        readable
+            .into_iter()
+            .map(|target| search_one(sap, target, pattern, version, context, &limit)),
+    )
+    .await;
+    for outcome in searched {
         match outcome {
             Ok((read, found)) => {
                 result.sources_read += read;
@@ -440,6 +436,7 @@ async fn search_one(
     pattern: &Pattern,
     version: AdtVersion,
     context: usize,
+    limit: &ReadLimit,
 ) -> Searched {
     let skipped = |reason: String| Skipped {
         kind: target.kind.as_str().to_owned(),
@@ -448,8 +445,8 @@ async fn search_one(
     };
     let query = [("version", version.as_str())];
     let streams: Vec<(Option<ClassInclude>, String)> = if target.kind == RepositoryKind::Clas {
-        let document = sap
-            .get_text_with_query(&target.uri, &query)
+        let document = limit
+            .get_text(sap, &target.uri, &query)
             .await
             .map_err(|error| skipped(format!("its document could not be read: {error}")))?;
         listed_class_includes(&document)
@@ -462,28 +459,25 @@ async fn search_one(
     } else {
         vec![(None, format!("{}/source/main", target.uri))]
     };
-    let mut found = Vec::with_capacity(streams.len());
-    for (include, uri) in &streams {
-        let source = sap
-            .get_text_with_query(uri, &query)
-            .await
-            .map_err(|error| {
-                skipped(include.map_or_else(
-                    || format!("its source could not be read: {error}"),
-                    |include| {
-                        format!(
-                            "its {} include could not be read: {error}",
-                            include.as_str()
-                        )
-                    },
-                ))
-            })?;
-        found.push(SourceMatches {
+    let found = try_join_all(streams.iter().map(|(include, uri)| async {
+        let source = limit.get_text(sap, uri, &query).await.map_err(|error| {
+            skipped(include.map_or_else(
+                || format!("its source could not be read: {error}"),
+                |include| {
+                    format!(
+                        "its {} include could not be read: {error}",
+                        include.as_str()
+                    )
+                },
+            ))
+        })?;
+        Ok(SourceMatches {
             target: target.clone(),
             include: *include,
             matches: match_lines(&to_lf(&source), pattern, context),
-        });
-    }
+        })
+    }))
+    .await?;
     Ok((streams.len(), found))
 }
 

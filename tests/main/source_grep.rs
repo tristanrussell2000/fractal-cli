@@ -188,3 +188,36 @@ async fn a_package_search_skips_unread_code_by_name_and_counts_kinds_without_sou
         ]
     );
 }
+
+#[tokio::test]
+async fn reads_run_four_at_a_time() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("WRITE 'x'.")
+                .set_delay(std::time::Duration::from_millis(300)),
+        )
+        .mount(&server)
+        .await;
+    let client = SapClient::new(&profile(server.uri()), "password".to_owned()).unwrap();
+    let targets = (0..8)
+        .map(|index| {
+            GrepTarget::from_uri(&format!("/sap/bc/adt/programs/programs/zsample_{index}")).unwrap()
+        })
+        .collect();
+
+    let started = std::time::Instant::now();
+    let result = grep_objects(&client, targets, &pattern("write"), AdtVersion::Active, 0).await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(result.found.len(), 8);
+    assert!(
+        elapsed >= std::time::Duration::from_millis(600),
+        "more than four at once: {elapsed:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(1500),
+        "not concurrent: {elapsed:?}"
+    );
+}

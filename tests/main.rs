@@ -59,6 +59,8 @@ mod metadata_create;
 mod metadata_write;
 #[path = "main/object_address.rs"]
 mod object_address;
+#[path = "main/object_compare.rs"]
+mod object_compare;
 #[path = "main/object_info.rs"]
 mod object_info;
 #[path = "main/object_usages.rs"]

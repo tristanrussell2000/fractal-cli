@@ -21,6 +21,7 @@ pub mod internal;
 pub mod journal;
 pub mod message;
 pub mod object;
+pub mod object_compare;
 pub mod object_delete;
 pub mod object_grep;
 pub mod object_outline;
@@ -104,6 +105,57 @@ pub async fn connect_as(name: &str, own: &config::Profile) -> Result<SapClient, 
     }
     let (password, source) = credentials::resolve_password(name, profile)?;
     Ok(SapClient::new(profile, password)?.with_password_source(source))
+}
+
+/// Opens a client for a saved profile on another system than `own`.
+pub fn connect_other(name: &str, own: &config::Profile) -> Result<SapClient, Reported> {
+    let loaded = config::load()?;
+    let (name, profile) = config::resolve_profile(&loaded.config, Some(name))?;
+    if same_system(&profile.base_url, &own.base_url) {
+        return Err(SameSystem(name.to_owned()).into());
+    }
+    let (password, source) = credentials::resolve_password(name, profile)?;
+    Ok(SapClient::new(profile, password)?.with_password_source(source))
+}
+
+/// Whether two base URLs reach one system: the same host, whatever the
+/// scheme, port or client.
+fn same_system(left: &str, right: &str) -> bool {
+    let host = |base_url: &str| {
+        url::Url::parse(base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+    };
+    host(left).is_some() && host(left) == host(right)
+}
+
+#[cfg(test)]
+mod same_system_tests {
+    #[test]
+    fn one_host_is_one_system_whatever_the_port_or_case() {
+        assert!(super::same_system(
+            "https://dev.example:8001",
+            "http://DEV.example:8000/"
+        ));
+        assert!(!super::same_system(
+            "https://dev.example:8001",
+            "https://qas.example:8001"
+        ));
+        assert!(!super::same_system("not a url", "not a url"));
+    }
+}
+
+/// A profile on the same system where another system's is needed.
+#[derive(Debug, thiserror::Error)]
+#[error("profile {0} is on the same system as this command's profile")]
+pub struct SameSystem(String);
+
+impl ReportableError for SameSystem {
+    fn report(&self) -> Report {
+        Report::new("compare_same_system").with_hint(
+            "Clients of one system share its repository, so every object would compare identical. Name a profile on another system.",
+        )
+    }
 }
 
 /// `--as` naming a profile on another system or client.

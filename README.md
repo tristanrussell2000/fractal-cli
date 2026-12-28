@@ -177,7 +177,7 @@ fractal guide      every command on one page
 fractal auth       login | set | password | list | remove
 fractal system     list | test
 fractal package    tree | items | create
-fractal object     search | source | xml | info | show | outline | definition | grep | versions | version | usages | kinds
+fractal object     search | source | xml | info | show | outline | definition | grep | compare | versions | version | usages | kinds
 fractal table      data | metadata | set | insert | remove
 fractal query      <complete SELECT, or - for stdin>
 fractal run        --file <ABAP> --commit | --rollback
@@ -229,6 +229,11 @@ text in source, any of several texts, literally and ignoring case unless `--rege
 `--case-sensitive`; `--package ZSAMPLE` searches a package and its subpackages instead. Each match
 names the method, form or event block it is in. A package search lists every object holding code
 it did not read, such as a function group, and then reports `complete: false`.
+
+`fractal object compare ZCL_SAMPLE DDLS:ZI_SAMPLE --with QAS` compares objects with another
+system's copies: `identical`, `layout_only`, `different` with a diff, or `missing` on one side. Layout
+covers the blank lines and letter case systems write differently in SAP's generated code, and for
+documents the attributes each system stamps for itself.
 
 `fractal object versions <OBJECT>` lists an object's versions with the request, its description and
 the author of each; `fractal object version <OBJECT> 00005 --diff active` shows what changed since.
