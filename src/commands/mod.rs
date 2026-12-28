@@ -43,7 +43,10 @@ mod tabular;
 
 use crate::reported::Reported;
 use fractal::{
-    config, credentials, sap::client::SapClient, sap::staged_work::StagedEditPolicy,
+    config, credentials,
+    reportable_error::{Report, ReportableError},
+    sap::client::SapClient,
+    sap::staged_work::StagedEditPolicy,
     selected_system::SelectedSystem,
 };
 
@@ -86,6 +89,33 @@ pub fn selected_profile(
     }
     .select();
     Ok((name.to_owned(), profile.clone()))
+}
+
+/// Opens a client for another saved profile on the same system as `own`, for a
+/// request sent as that profile's user. The command's own profile stays the
+/// one its output and errors name.
+pub async fn connect_as(name: &str, own: &config::Profile) -> Result<SapClient, Reported> {
+    let loaded = config::load()?;
+    let (name, profile) = config::resolve_profile(&loaded.config, Some(name))?;
+    let same_url = profile.base_url.trim_end_matches('/') == own.base_url.trim_end_matches('/');
+    if !same_url || profile.client != own.client {
+        return Err(OtherSystem(name.to_owned()).into());
+    }
+    let (password, source) = credentials::resolve_password(name, profile)?;
+    Ok(SapClient::new(profile, password)?.with_password_source(source))
+}
+
+/// `--as` naming a profile on another system or client.
+#[derive(Debug, thiserror::Error)]
+#[error("profile {0} is on another system or client than this command's profile")]
+pub struct OtherSystem(String);
+
+impl ReportableError for OtherSystem {
+    fn report(&self) -> Report {
+        Report::new("as_profile_other_system").with_hint(
+            "--as sends the request as another user of the same system: its profile needs the same URL and client.",
+        )
+    }
 }
 
 /// Resolves the selected profile, loads its keychain password, and opens a

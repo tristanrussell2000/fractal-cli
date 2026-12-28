@@ -380,8 +380,27 @@ pub enum BindingCommand {
     /// OData V2 answers Atom XML unless the path asks for `$format=json`; V4
     /// answers JSON. Reads go through the service, so its access control
     /// applies: an empty result may mean the DCLS filtered every row out.
+    /// `--as PROFILE` reads as that profile's user, to see what it may see.
     #[command(verbatim_doc_comment)]
     Get(BindingGetArgs),
+    /// Write to a binding's published service: POST, PUT, PATCH, MERGE, DELETE.
+    ///
+    /// PATH is as for `binding get`. Actions, draft steps and `$batch` are
+    /// POSTs. A PUT, PATCH, MERGE or DELETE first reads the entity's ETag and
+    /// sends it as If-Match, so a change made meanwhile refuses the write;
+    /// --if-match overrides it, and '*' writes regardless.
+    ///
+    ///     fractal binding call ZSAMPLE_UI_O4 POST Items --body '{"Name":"A"}'
+    ///     fractal binding call ZSAMPLE_UI_O4 PATCH "Items(ID='A1',IsActiveEntity=false)" --body-file item.json
+    ///     fractal binding call ZSAMPLE_UI_O4 POST "Items(ID='A1',IsActiveEntity=true)/SAP__self.Edit" --body '{"PreserveChanges":true}'
+    ///     fractal binding call ZSAMPLE_UI_O4 DELETE "Items(ID='A1',IsActiveEntity=true)"
+    ///     fractal binding call ZSAMPLE_UI_O4 POST '$batch' --body-file batch.txt --content-type 'multipart/mixed; boundary=b1'
+    ///
+    /// These writes go through the application: no repository rule, journal,
+    /// dry run or undo applies. `--as PROFILE` sends it as that profile's user,
+    /// whose password stays in the credential store.
+    #[command(verbatim_doc_comment)]
+    Call(BindingCallArgs),
 }
 
 #[derive(Debug, Args)]
@@ -396,6 +415,51 @@ pub struct BindingGetArgs {
     /// `$metadata`, and query options. Empty reads the service document.
     #[arg(default_value = "")]
     pub(crate) path: String,
+    /// Send the request as this saved profile's user, on the same system.
+    #[arg(long = "as", value_name = "PROFILE")]
+    pub(crate) as_profile: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CallMethodArg {
+    #[value(name = "POST")]
+    Post,
+    #[value(name = "PUT")]
+    Put,
+    #[value(name = "PATCH")]
+    Patch,
+    #[value(name = "MERGE")]
+    Merge,
+    #[value(name = "DELETE")]
+    Delete,
+}
+
+#[derive(Debug, Args)]
+pub struct BindingCallArgs {
+    /// Service binding name.
+    pub(crate) name: String,
+    #[arg(value_enum, ignore_case = true)]
+    pub(crate) method: CallMethodArg,
+    /// The URL after the service root, as for `binding get`.
+    pub(crate) path: String,
+    /// Service version, such as 0001. Needed only when the binding has more than one.
+    #[arg(long)]
+    pub(crate) service_version: Option<String>,
+    /// The request body.
+    #[arg(long, conflicts_with = "body_file", allow_hyphen_values = true)]
+    pub(crate) body: Option<String>,
+    /// Read the request body from this file, or - for stdin.
+    #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
+    pub(crate) body_file: Option<String>,
+    /// The body's Content-Type.
+    #[arg(long, default_value = "application/json")]
+    pub(crate) content_type: String,
+    /// The If-Match to send, in place of the ETag read before the write.
+    #[arg(long)]
+    pub(crate) if_match: Option<String>,
+    /// Send the request as this saved profile's user, on the same system.
+    #[arg(long = "as", value_name = "PROFILE")]
+    pub(crate) as_profile: Option<String>,
 }
 
 #[derive(Debug, Args)]

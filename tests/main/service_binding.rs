@@ -11,8 +11,10 @@ use fractal::reportable_error::ReportableError;
 use fractal::sap::{
     client::SapClient,
     service_binding::{
-        ODataVersion, PublishOperation, PublishRequest, PublishStatus, get_from_service,
-        publish_service_binding, show_service_binding,
+        BindingService, CallMethod, IfMatch, ODataVersion, PublishOperation, PublishRequest,
+        PublishStatus, ServiceBindingError, ServiceCall, ServiceGetResult, ServiceTarget,
+        call_service, get_from_service, publish_service_binding, resolve_service,
+        show_service_binding,
     },
 };
 use wiremock::{
@@ -44,6 +46,27 @@ fn profile(base_url: String) -> Profile {
 
 async fn client(server: &MockServer) -> SapClient {
     SapClient::new(&profile(server.uri()), "password".to_owned()).unwrap()
+}
+
+/// Reads `path` from ZSAMPLE_UI_O4, found through its binding.
+async fn read(server: &MockServer, path: &str) -> Result<ServiceGetResult, ServiceBindingError> {
+    let client = client(server).await;
+    let target = resolve_service(&client, "ZSAMPLE_UI_O4", None).await?;
+    get_from_service(&client, &target, path).await
+}
+
+/// The V4 service as resolution finds it, for tests about the request alone.
+fn v4_target() -> ServiceTarget {
+    ServiceTarget {
+        name: "ZSAMPLE_UI_O4".to_owned(),
+        protocol: ODataVersion::V4,
+        service: BindingService {
+            service_name: "ZSAMPLE_UI_O4".to_owned(),
+            service_version: "0001".to_owned(),
+            service_definition: "ZSAMPLE_SD".to_owned(),
+        },
+        root: V4_ROOT.to_owned(),
+    }
 }
 
 fn policy() -> EditPolicy {
@@ -434,14 +457,9 @@ async fn get_reads_the_callers_path_under_the_registered_root() {
         .mount(&server)
         .await;
 
-    let result = get_from_service(
-        &client(&server).await,
-        "ZSAMPLE_UI_O4",
-        None,
-        "Language?$top=2&$filter=IsoCode eq 'DE'",
-    )
-    .await
-    .unwrap();
+    let result = read(&server, "Language?$top=2&$filter=IsoCode eq 'DE'")
+        .await
+        .unwrap();
 
     assert_eq!(
         result.url,
@@ -469,11 +487,15 @@ async fn get_joins_onto_a_v2_root_that_has_no_trailing_slash() {
         .mount(&server)
         .await;
 
-    let result = get_from_service(&client(&server).await, "ZSAMPLE_UI_O4", None, "$metadata")
+    let client = client(&server).await;
+    let target = resolve_service(&client, "ZSAMPLE_UI_O4", None)
+        .await
+        .unwrap();
+    let result = get_from_service(&client, &target, "$metadata")
         .await
         .unwrap();
 
-    assert_eq!(result.protocol, ODataVersion::V2);
+    assert_eq!(target.protocol, ODataVersion::V2);
     assert_eq!(result.body, "<edmx:Edmx/>");
     server.verify().await;
 }
@@ -492,9 +514,7 @@ async fn get_refuses_an_unpublished_service_without_calling_it() {
         .mount(&server)
         .await;
 
-    let error = get_from_service(&client(&server).await, "ZSAMPLE_UI_O4", None, "Language")
-        .await
-        .unwrap_err();
+    let error = read(&server, "Language").await.unwrap_err();
 
     assert_eq!(error.code(), "binding_not_published");
     assert!(
@@ -512,8 +532,7 @@ async fn get_refuses_a_path_outside_the_root_before_any_request() {
 
     let error = get_from_service(
         &client(&server).await,
-        "ZSAMPLE_UI_O4",
-        None,
+        &v4_target(),
         "../../../bc/adt/discovery",
     )
     .await
@@ -536,14 +555,9 @@ async fn get_carries_the_services_own_error_message() {
         .mount(&server)
         .await;
 
-    let error = get_from_service(
-        &client(&server).await,
-        "ZSAMPLE_UI_O4",
-        None,
-        "Language?$filter=Nope eq 1",
-    )
-    .await
-    .unwrap_err();
+    let error = read(&server, "Language?$filter=Nope eq 1")
+        .await
+        .unwrap_err();
 
     assert_eq!(error.code(), "binding_get_failed");
     assert_eq!(error.status(), Some(400));
@@ -588,4 +602,159 @@ async fn any_binding_can_be_read_but_only_the_customer_namespace_published() {
     .await
     .unwrap_err();
     assert_eq!(refused.code(), "object_outside_customer_namespaces");
+}
+
+/// The service root hands out the CSRF token a write needs.
+async fn mount_token(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path(V4_ROOT))
+        .and(header("x-csrf-token", "Fetch"))
+        .respond_with(ResponseTemplate::new(200).insert_header("x-csrf-token", "service-token"))
+        .mount(server)
+        .await;
+}
+
+fn patch(if_match: IfMatch) -> ServiceCall<'static> {
+    ServiceCall {
+        method: CallMethod::Patch,
+        path: "Items('A1')",
+        body: Some(r#"{"Name":"B"}"#),
+        content_type: "application/json",
+        if_match,
+    }
+}
+
+#[tokio::test]
+async fn a_patch_sends_the_etag_it_read_and_the_services_own_token() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("GET"))
+        .and(path(format!("{V4_ROOT}Items('A1')")))
+        .respond_with(ResponseTemplate::new(200).insert_header("etag", "W/\"1\""))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("{V4_ROOT}Items('A1')")))
+        .and(header("if-match", "W/\"1\""))
+        .and(header("x-csrf-token", "service-token"))
+        .and(header("content-type", "application/json"))
+        .and(body_string_contains("\"Name\":\"B\""))
+        .respond_with(ResponseTemplate::new(200).insert_header("etag", "W/\"2\""))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let result = call_service(
+        &mut client(&server).await,
+        &v4_target(),
+        &patch(IfMatch::Read),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.if_match.as_deref(), Some("W/\"1\""));
+    assert_eq!(result.response.etag.as_deref(), Some("W/\"2\""));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_given_if_match_is_sent_without_reading_the_entity() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("GET"))
+        .and(path(format!("{V4_ROOT}Items('A1')")))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(header("if-match", "*"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    call_service(
+        &mut client(&server).await,
+        &v4_target(),
+        &patch(IfMatch::Value("*".to_owned())),
+    )
+    .await
+    .unwrap();
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn a_post_reads_no_etag_and_reports_where_it_created() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path(format!("{V4_ROOT}Items")))
+        .respond_with(
+            ResponseTemplate::new(201)
+                .insert_header("location", "Items('A2')")
+                .set_body_raw(r#"{"ID":"A2"}"#, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let result = call_service(
+        &mut client(&server).await,
+        &v4_target(),
+        &ServiceCall {
+            method: CallMethod::Post,
+            path: "Items",
+            body: Some(r#"{"ID":"A2"}"#),
+            content_type: "application/json",
+            if_match: IfMatch::Read,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.if_match, None);
+    assert_eq!(result.response.status, 201);
+    assert_eq!(result.response.location.as_deref(), Some("Items('A2')"));
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.headers.get("if-match").is_none())
+    );
+}
+
+#[tokio::test]
+async fn a_changed_entity_refuses_the_write_and_says_why() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("GET"))
+        .and(path(format!("{V4_ROOT}Items('A1')")))
+        .respond_with(ResponseTemplate::new(200).insert_header("etag", "W/\"1\""))
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(412).set_body_string(
+            r#"{"error":{"code":"PRECONDITION","message":"The entity was changed by another user"}}"#,
+        ))
+        .mount(&server)
+        .await;
+
+    let error = call_service(
+        &mut client(&server).await,
+        &v4_target(),
+        &patch(IfMatch::Read),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.code(), "binding_call_failed");
+    assert_eq!(error.status(), Some(412));
+    assert!(
+        error.message().contains("changed by another user"),
+        "{}",
+        error.message()
+    );
+    assert!(error.hint().unwrap().contains("--if-match '*'"));
 }

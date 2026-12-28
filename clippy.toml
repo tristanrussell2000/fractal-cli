@@ -1,5 +1,5 @@
-# ".." keeps clippy's default list; OData is a product name, not code.
-doc-valid-idents = ["..", "OData"]
+# ".." keeps clippy's default list; OData and ETag are names, not code.
+doc-valid-idents = ["..", "OData", "ETag"]
 
 # A closed pipe makes these panic; `out!` and `outln!` stop quietly instead.
 disallowed-macros = [

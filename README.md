@@ -186,7 +186,7 @@ fractal role       show | find
 fractal user       show
 fractal edit       create | read | patch | set | set-xml | check | inactive | activate | discard
 fractal message    list | set
-fractal binding    show | publish | unpublish | get
+fractal binding    show | publish | unpublish | get | call
 fractal delete     <one destructive verb, kept out of `edit` on purpose>
 fractal journal    list | show | clear
 fractal undo       <reverse a recorded activation, table write or message write>
@@ -302,6 +302,13 @@ service URL and entity sets. SAP refuses to delete a published binding, so unpub
 `fractal binding get <SRVB> 'Items?$top=5'` reads from the published service: you write
 the part of the URL after the service root, as in `/IWFND/GW_CLIENT`, and Fractal supplies the
 root. It is GET-only and works on any binding, not just your namespaces.
+`fractal binding call <SRVB> PATCH "Items(ID='A1',IsActiveEntity=false)" --body-file item.json`
+writes: POST, PUT, PATCH, MERGE or DELETE, with actions, draft steps and `$batch` as POSTs.
+Fractal handles the CSRF token, and sends the entity's current ETag as `If-Match` so a change made
+meanwhile refuses the write. These writes go through the application, so no journal, dry run or
+undo covers them. Both commands take `--as PROFILE` to send the request as another saved
+profile's user on the same system, to see or do what that user may, without its password leaving
+the credential store.
 
 Objects that need each other to activate, such as a new root view and its child, are activated
 together with one `--object TYPE:NAME` per object:
@@ -390,8 +397,9 @@ alone, and merges into an existing settings file without removing anything alrea
 the second destroys the only record of what was replaced — and so are `fractal binding publish`
 and `unpublish`, the table row writes (`table set`, `insert`, `remove`, dry runs included, since the
 rules do not look for `--execute`), `fractal internal class-run`, and `fractal run`, which run
-ABAP. For `fractal run` the hook's reason shows the person approving it the first 40 lines of the
-code, and whether it commits.
+ABAP, and `fractal binding call`, which writes business data. For `fractal run` the hook's reason
+shows the person approving it the first 40 lines of the code, and whether it commits; for
+`binding call`, the method, path and `--as` user.
 
 Each command gets two rules in Claude Code, so that `fractal --profile DEV delete` is caught like
 `fractal delete`. The second also stops a read that has such a word on its own after a leading

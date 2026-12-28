@@ -108,10 +108,10 @@ pub fn decide(command: &str, no_ask: bool, cwd: Option<&Path>) -> HookDecision {
             ));
         }
         if !no_ask && let Some(rule) = matching_rule(&invocation, ASKED) {
-            let code = if rule == "fractal run" {
-                run_code(&invocation, cwd)
-            } else {
-                String::new()
+            let code = match rule {
+                "fractal run" => run_code(&invocation, cwd),
+                "fractal binding call" => call_target(&invocation),
+                _ => String::new(),
             };
             return HookDecision::Ask(format!(
                 "`{rule}` {}.{} This project's Fractal guard asks before it runs.{code}",
@@ -147,6 +147,9 @@ fn what_it_changes(rule: &str) -> &'static str {
         "fractal run" => {
             "runs ABAP in SAP that can change any data the user may, and Fractal cannot check or undo what it changes"
         }
+        "fractal binding call" => {
+            "writes business data through an OData service, which Fractal cannot check, journal or undo"
+        }
         _ => "changes a SAP system",
     }
 }
@@ -169,6 +172,49 @@ fn unjournalled_note(invocation: &[String]) -> &'static str {
 
 /// The most of a run's code shown to the person approving it.
 const RUN_LINES_SHOWN: usize = 40;
+
+/// Which request a `fractal binding call` sends, and as whom.
+fn call_target(invocation: &[String]) -> String {
+    const CALL_VALUE_FLAGS: &[&str] = &[
+        "--body",
+        "--body-file",
+        "--content-type",
+        "--if-match",
+        "--as",
+        "--service-version",
+        "--profile",
+        "--output",
+    ];
+    let after_call = invocation
+        .iter()
+        .skip_while(|word| *word != "call")
+        .skip(1)
+        .map(String::as_str);
+    let mut positional = Vec::new();
+    let mut as_profile = None;
+    let mut words = after_call;
+    while let Some(word) = words.next() {
+        if let Some(value) = word.strip_prefix("--as=") {
+            as_profile = Some(value);
+        } else if word == "--as" {
+            as_profile = words.next();
+        } else if CALL_VALUE_FLAGS.contains(&word) {
+            words.next();
+        } else if !word.starts_with('-') {
+            positional.push(word);
+        }
+    }
+    let [name, method, path, ..] = positional[..] else {
+        return String::new();
+    };
+    let user = as_profile.map_or_else(String::new, |profile| {
+        format!(", as the user of profile {profile}")
+    });
+    format!(
+        " It sends {} {path} to {name}{user}.",
+        method.to_ascii_uppercase()
+    )
+}
 
 /// How a `fractal run` ends, and its code, for the person approving it: they
 /// approve the code, not a file name.
@@ -483,15 +529,36 @@ mod tests {
                 "{command}"
             );
         }
-        assert!(matches!(
-            decide("fractal binding show ZSAMPLE_UI_O4", false, None),
-            HookDecision::NoOpinion
-        ));
+        for read in [
+            "fractal binding show ZSAMPLE_UI_O4",
+            "fractal binding get ZSAMPLE_UI_O4 Items --as ZSAMPLE_TESTER",
+        ] {
+            assert!(
+                matches!(decide(read, false, None), HookDecision::NoOpinion),
+                "{read}"
+            );
+        }
         // Deleting a package goes through the refused verb like any delete.
         assert!(matches!(
             decide("fractal delete --type DEVC --name ZSAMPLE_PKG", false, None),
             HookDecision::Deny(_)
         ));
+    }
+
+    #[test]
+    fn a_binding_call_is_asked_about_and_names_the_request() {
+        let HookDecision::Ask(reason) = decide(
+            "fractal binding call --body-file x.json ZSAMPLE_UI_O4 patch Items('A1') --as ZSAMPLE_TESTER",
+            false,
+            None,
+        ) else {
+            panic!("not asked");
+        };
+        assert!(
+            reason.contains("It sends PATCH Items('A1') to ZSAMPLE_UI_O4, as the user of profile ZSAMPLE_TESTER."),
+            "{reason}"
+        );
+        assert!(reason.contains("cannot check, journal or undo"), "{reason}");
     }
 
     #[test]

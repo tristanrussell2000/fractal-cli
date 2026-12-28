@@ -12,6 +12,17 @@
   run is journaled with its code and output, which `undo` refuses to reverse. The guard asks
   about every run and shows the person approving it the code. Agents had used unit tests as code
   runners and hand-built ADT sessions to run one-off data fixes.
+- **`fractal binding call` writes through a published service**: POST, PUT, PATCH, MERGE or
+  DELETE, with the body from `--body`, `--body-file` or stdin. Actions, draft steps and `$batch`
+  are POSTs. Fractal fetches the CSRF token from the service, and a PUT, PATCH, MERGE or DELETE
+  first reads the entity's ETag and sends it as `If-Match`, so a change made meanwhile refuses the
+  write (`--if-match` overrides it). These writes go through the application, so no repository
+  rule, journal, dry run or undo applies; the guard asks about every call and names the request.
+  Agents had sent these by hand with `curl` and Python in about 35 calls.
+- **`--as PROFILE` on `binding get` and `binding call`** sends the request as another saved
+  profile's user on the same system, its password staying in the credential store. The service is
+  still found with your own profile, so the other user needs no ADT access. Agents compared what
+  test users may see through a script holding their passwords, in about 30 calls in December.
 
 ## 0.18.0
 

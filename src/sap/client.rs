@@ -8,7 +8,7 @@ use std::{
 };
 
 use reqwest::{
-    Client, RequestBuilder, Response, StatusCode, Url,
+    Client, Method, RequestBuilder, Response, StatusCode, Url,
     cookie::Jar,
     header::{HeaderMap, HeaderValue},
 };
@@ -217,6 +217,19 @@ pub struct DiscoveryResult {
 pub struct TextResponse {
     pub status: u16,
     pub content_type: Option<String>,
+    pub body: String,
+}
+
+/// A service's answer to a request sent through [`SapClient::send_to_service`],
+/// with the headers an OData caller acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceResponse {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub etag: Option<String>,
+    pub location: Option<String>,
+    /// The `sap-messages` header: messages a write succeeded with.
+    pub sap_messages: Option<String>,
     pub body: String,
 }
 
@@ -680,6 +693,78 @@ impl SapClient {
             .await
             .map_err(|error| body_failure(Sent::Change, &self.base_url, &error))?;
         Ok((body, location))
+    }
+
+    /// Sends one request to an application service, such as an OData service.
+    ///
+    /// For a method other than GET, a CSRF token is first fetched from
+    /// `token_path`, the service's own root: the token ADT discovery hands out
+    /// is not one every service accepts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SapClientError`] when the token fetch, the request or its
+    /// body fails, or the service answers with an error, carrying its message.
+    pub async fn send_to_service(
+        &mut self,
+        method: Method,
+        path: &str,
+        token_path: &str,
+        body: Option<&str>,
+        headers: HeaderMap,
+    ) -> Result<ServiceResponse, SapClientError> {
+        let mutating = method != Method::GET;
+        if mutating {
+            self.csrf_token = None;
+            let mut fetch = HeaderMap::new();
+            fetch.insert("X-CSRF-Token", HeaderValue::from_static("Fetch"));
+            let _ = self.get(token_path, &[], fetch).await?;
+        }
+        let url = self.request_url(path, &[])?;
+        let mut request = self
+            .session
+            .http
+            .request(method, url.clone())
+            .headers(self.session.note(headers))
+            .basic_auth(&self.username, Some(&self.password));
+        if let Some(body) = body {
+            request = request.body(body.to_owned());
+        }
+        let sent = if mutating { Sent::Change } else { Sent::Read };
+        let response = self
+            .apply_session_headers(request, mutating)
+            .send()
+            .await
+            .map_err(|error| send_failure(sent, &url, &error))?;
+        if !response.status().is_success() {
+            return Err(self.http_error(url, response).await);
+        }
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let (content_type, etag, location, sap_messages) = (
+            header("content-type"),
+            header("etag"),
+            header("location"),
+            header("sap-messages"),
+        );
+        let status = response.status().as_u16();
+        let body = response
+            .text()
+            .await
+            .map_err(|error| body_failure(sent, &self.base_url, &error))?;
+        Ok(ServiceResponse {
+            status,
+            content_type,
+            etag,
+            location,
+            sap_messages,
+            body,
+        })
     }
 
     /// Ensures that a CSRF token and session are available for read-only POSTs.

@@ -3,18 +3,19 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use super::{
-    connect,
+    connect, connect_as,
     dry_run::{ToWrite, announce},
+    edit_set::resolve_replacement_source,
 };
 use crate::{
-    cli::{BindingGetArgs, BindingPublishArgs, BindingShowArgs},
+    cli::{BindingCallArgs, BindingGetArgs, BindingPublishArgs, BindingShowArgs, CallMethodArg},
     output::{OutputFormat, print_json},
     reported::Reported,
 };
 use fractal::sap::service_binding::{
-    BindingService, PublishOperation, PublishRequest, PublishResult, PublishStatus,
-    SapPublishMessage, ServiceDetails, get_from_service, publish_service_binding,
-    show_service_binding,
+    BindingService, CallMethod, IfMatch, PublishOperation, PublishRequest, PublishResult,
+    PublishStatus, SapPublishMessage, ServiceCall, ServiceDetails, call_service, get_from_service,
+    publish_service_binding, resolve_service, show_service_binding,
 };
 
 #[derive(Debug, Serialize)]
@@ -261,6 +262,9 @@ pub fn print_binding_publish(result: &BindingPublishOutput, output: OutputFormat
 pub struct BindingGetOutput {
     ok: bool,
     profile: String,
+    /// The profile whose user the request went out as, with `--as`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    as_profile: Option<String>,
     name: String,
     odata_version: &'static str,
     service_version: String,
@@ -275,40 +279,150 @@ pub struct BindingGetOutput {
     raw_body: String,
 }
 
+/// A JSON body parsed, anything else as its text.
+fn body_value(content_type: Option<&str>, body: &str) -> serde_json::Value {
+    if content_type.is_some_and(|content_type| content_type.contains("json")) {
+        serde_json::from_str(body).unwrap_or_else(|_| serde_json::Value::String(body.to_owned()))
+    } else {
+        serde_json::Value::String(body.to_owned())
+    }
+}
+
 pub async fn binding_get(
     explicit_profile: Option<&str>,
     args: &BindingGetArgs,
 ) -> Result<BindingGetOutput, Reported> {
-    let (profile_name, _profile, client) = connect(explicit_profile).await?;
-    let result = get_from_service(
-        &client,
-        &args.name,
-        args.service_version.as_deref(),
-        &args.path,
-    )
-    .await?;
-    let is_json = result
-        .content_type
-        .as_deref()
-        .is_some_and(|content_type| content_type.contains("json"));
-    let body = if is_json {
-        serde_json::from_str(&result.body)
-            .unwrap_or_else(|_| serde_json::Value::String(result.body.clone()))
-    } else {
-        serde_json::Value::String(result.body.clone())
+    let (profile_name, profile, client) = connect(explicit_profile).await?;
+    let target = resolve_service(&client, &args.name, args.service_version.as_deref()).await?;
+    let result = match &args.as_profile {
+        Some(other) => {
+            let caller = connect_as(other, &profile).await?;
+            get_from_service(&caller, &target, &args.path).await?
+        }
+        None => get_from_service(&client, &target, &args.path).await?,
     };
     Ok(BindingGetOutput {
         ok: true,
         profile: profile_name,
-        name: result.name,
-        odata_version: result.protocol.as_str(),
-        service_version: result.service.service_version,
+        as_profile: args.as_profile.clone(),
+        name: target.name,
+        odata_version: target.protocol.as_str(),
+        service_version: target.service.service_version,
         url: result.url,
         status: result.status,
+        body: body_value(result.content_type.as_deref(), &result.body),
         content_type: result.content_type,
-        body,
         raw_body: result.body,
     })
+}
+
+#[derive(Debug, Serialize)]
+pub struct BindingCallOutput {
+    ok: bool,
+    profile: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    as_profile: Option<String>,
+    name: String,
+    odata_version: &'static str,
+    service_version: String,
+    method: &'static str,
+    url: String,
+    /// The If-Match sent: the ETag read before the write, or --if-match.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    if_match: Option<String>,
+    status: u16,
+    content_type: Option<String>,
+    /// The entity's ETag after the write, for the next one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    etag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    location: Option<String>,
+    /// The service's `sap-messages`: messages the write succeeded with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sap_messages: Option<serde_json::Value>,
+    body: serde_json::Value,
+    #[serde(skip)]
+    raw_body: String,
+}
+
+pub async fn binding_call(
+    explicit_profile: Option<&str>,
+    args: &BindingCallArgs,
+) -> Result<BindingCallOutput, Reported> {
+    let body = match (&args.body, &args.body_file) {
+        (Some(body), _) => Some(body.clone()),
+        (None, Some(file)) => {
+            let stdin = std::io::stdin();
+            let mut stdin = stdin.lock();
+            Some(resolve_replacement_source(file, &mut stdin)?)
+        }
+        (None, None) => None,
+    };
+    let method = match args.method {
+        CallMethodArg::Post => CallMethod::Post,
+        CallMethodArg::Put => CallMethod::Put,
+        CallMethodArg::Patch => CallMethod::Patch,
+        CallMethodArg::Merge => CallMethod::Merge,
+        CallMethodArg::Delete => CallMethod::Delete,
+    };
+    let (profile_name, profile, mut client) = connect(explicit_profile).await?;
+    let target = resolve_service(&client, &args.name, args.service_version.as_deref()).await?;
+    let call = ServiceCall {
+        method,
+        path: &args.path,
+        body: body.as_deref(),
+        content_type: &args.content_type,
+        if_match: args.if_match.clone().map_or(IfMatch::Read, IfMatch::Value),
+    };
+    let result = match &args.as_profile {
+        Some(other) => {
+            let mut caller = connect_as(other, &profile).await?;
+            call_service(&mut caller, &target, &call).await?
+        }
+        None => call_service(&mut client, &target, &call).await?,
+    };
+    let response = result.response;
+    Ok(BindingCallOutput {
+        ok: true,
+        profile: profile_name,
+        as_profile: args.as_profile.clone(),
+        name: target.name,
+        odata_version: target.protocol.as_str(),
+        service_version: target.service.service_version,
+        method: method.as_str(),
+        url: result.url,
+        if_match: result.if_match,
+        status: response.status,
+        etag: response.etag,
+        location: response.location,
+        sap_messages: response
+            .sap_messages
+            .map(|messages| body_value(Some("json"), &messages)),
+        body: body_value(response.content_type.as_deref(), &response.body),
+        content_type: response.content_type,
+        raw_body: response.body,
+    })
+}
+
+pub fn print_binding_call(result: &BindingCallOutput, output: OutputFormat) {
+    if matches!(output, OutputFormat::Json) {
+        print_json(result);
+        return;
+    }
+    let mut text = format!("{} {} -> {}\n", result.method, result.url, result.status);
+    if let Some(etag) = &result.etag {
+        let _ = writeln!(text, "etag: {etag}");
+    }
+    if let Some(location) = &result.location {
+        let _ = writeln!(text, "location: {location}");
+    }
+    if let Some(messages) = &result.sap_messages {
+        let _ = writeln!(text, "sap-messages: {messages}");
+    }
+    if !result.raw_body.is_empty() {
+        let _ = writeln!(text, "{}", result.raw_body);
+    }
+    out!("{text}");
 }
 
 pub fn print_binding_get(result: &BindingGetOutput, output: OutputFormat) {

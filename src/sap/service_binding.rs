@@ -20,6 +20,7 @@
 //! - **Reading is open, writing is not.** `show` and `get` work on any
 //!   binding; the customer-namespace rule guards `publish` and `unpublish`.
 
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue, IF_MATCH};
 use thiserror::Error;
 
 use super::{
@@ -27,7 +28,7 @@ use super::{
     adt_object_identity::AdtObjectIdentity,
     adt_response::{AdtResponseParseError, parse_adt_document},
     adt_version::AdtVersion,
-    client::{SapClient, SapClientError, SapHttpErrorKind},
+    client::{SapClient, SapClientError, SapHttpErrorKind, ServiceResponse},
     editable_source::{AdtEditTargetValidationError, validate_object_name},
     find_child, find_child_text, find_non_empty_attribute,
     metadata_activation::ACTIVE_VERSION,
@@ -245,6 +246,23 @@ pub enum ServiceBindingError {
         #[source]
         source: SapClientError,
     },
+    #[error("{method} {url} on service binding {name} failed: {source}")]
+    CallFailed {
+        name: String,
+        method: CallMethod,
+        url: String,
+        #[source]
+        source: SapClientError,
+    },
+    #[error("'{value}' is not a usable {header} header")]
+    HeaderInvalid { value: String, header: &'static str },
+    #[error("could not read the ETag of {url} before the {method}: {source}")]
+    EtagRead {
+        method: CallMethod,
+        url: String,
+        #[source]
+        source: SapClientError,
+    },
     #[error("SAP answered the {} of service binding {name} without error, but the service is still {}", operation.as_str(), if operation.target() { "unpublished" } else { "published" })]
     Unverified {
         operation: PublishOperation,
@@ -338,6 +356,12 @@ impl ReportableError for ServiceBindingError {
                         .with_command(suggested_command::binding_show(name)),
                 }
             }
+            Self::CallFailed { name, source, .. } => call_failed_report(name, source),
+            Self::HeaderInvalid { .. } => Report::new("binding_call_header_invalid")
+                .with_hint("Header values must be visible ASCII, such as `application/json` or `W/\"20261228\"`."),
+            Self::EtagRead { source, .. } => source.report().with_code("binding_call_etag_read_failed").with_hint(
+                "The entity is read first so the write can be refused if it changed meanwhile, and that read failed; nothing was written. Check the path, or pass --if-match with the ETag to use.",
+            ),
             Self::Unverified {
                 operation, name, ..
             } => Report::new(match operation {
@@ -347,6 +371,24 @@ impl ReportableError for ServiceBindingError {
             .with_hint("Read the binding's state again before retrying; the registration may still be catching up, or SAP may have dropped the request.")
             .with_command(suggested_command::binding_show(name)),
         }
+    }
+}
+
+fn call_failed_report(name: &str, source: &SapClientError) -> Report {
+    let report = source.report().with_code("binding_call_failed");
+    match source {
+        SapClientError::Http { status, .. } if status.as_u16() == 412 => report.with_hint(
+            "The If-Match is not the entity's current ETag: it changed since it was read, so nothing was written. Read it again and repeat the change, or pass --if-match '*' to write over it.",
+        ),
+        _ if source.is_not_found() => report
+            .with_hint("Check the entity set, key and action name against the service's `$metadata`; an entity that does not exist answers 404 too.")
+            .with_command(suggested_command::binding_show(name)),
+        SapClientError::Http { status, .. } if status.is_server_error() => report
+            .with_hint("The service failed inside SAP. Whether it changed anything is the application's to say; if it left a short dump, the suggested command shows it.")
+            .with_command(suggested_command::dump_show_latest()),
+        _ => report
+            .with_hint("The message is the service's own.")
+            .with_command(suggested_command::binding_show(name)),
     }
 }
 
@@ -380,12 +422,196 @@ pub async fn show_service_binding(
     })
 }
 
-/// What `binding get` reports: the response, as the service sent it.
+/// A published service, found through its binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServiceGetResult {
+pub struct ServiceTarget {
     pub name: String,
     pub protocol: ODataVersion,
     pub service: BindingService,
+    /// The registered service root, ending in `/`.
+    pub root: String,
+}
+
+/// Finds the published service that `binding get` and `binding call` address.
+///
+/// Read through ADT, so with a developer's profile even when the request
+/// itself goes out as another user.
+///
+/// # Errors
+///
+/// Returns [`ServiceBindingError`] for a malformed name, a binding that does
+/// not exist, is not active or is not published, or an unclear version.
+pub async fn resolve_service(
+    sap: &SapClient,
+    name: &str,
+    service_version: Option<&str>,
+) -> Result<ServiceTarget, ServiceBindingError> {
+    let identity = read_identity(name)?;
+    let binding = read_active_binding(sap, &identity).await?;
+    let service = choose_service(&identity.name, binding.services, service_version)?;
+    let details = read_details(sap, &identity.name, binding.protocol, &service).await?;
+    let (true, Some(root)) = (details.published, details.service_url) else {
+        return Err(ServiceBindingError::NotPublished {
+            name: identity.name,
+        });
+    };
+    let root = if root.ends_with('/') {
+        root
+    } else {
+        format!("{root}/")
+    };
+    Ok(ServiceTarget {
+        name: identity.name,
+        protocol: binding.protocol,
+        service,
+        root,
+    })
+}
+
+/// A write `binding call` sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallMethod {
+    Post,
+    Put,
+    Patch,
+    Merge,
+    Delete,
+}
+
+impl CallMethod {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Merge => "MERGE",
+            Self::Delete => "DELETE",
+        }
+    }
+
+    /// Whether it changes an entity that exists, and so is guarded by its ETag.
+    const fn changes_an_entity(self) -> bool {
+        !matches!(self, Self::Post)
+    }
+}
+
+impl std::fmt::Display for CallMethod {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// What a guarded write sends as `If-Match`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IfMatch {
+    /// The entity's ETag, read just before the write.
+    Read,
+    Value(String),
+}
+
+/// One write to a published service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceCall<'a> {
+    pub method: CallMethod,
+    /// The part after the service root, as for `binding get`.
+    pub path: &'a str,
+    pub body: Option<&'a str>,
+    pub content_type: &'a str,
+    pub if_match: IfMatch,
+}
+
+/// What the service answered a write with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceCallResult {
+    pub url: String,
+    /// The `If-Match` sent, if any.
+    pub if_match: Option<String>,
+    pub response: ServiceResponse,
+}
+
+/// Sends one write to a binding's published service.
+///
+/// A PUT, PATCH, MERGE or DELETE carries the entity's ETag as `If-Match`,
+/// read just before unless given, so a change made in between refuses the
+/// write instead of being overwritten. An entity without an ETag is written
+/// without one. The CSRF token is fetched from the service root.
+///
+/// # Errors
+///
+/// Returns [`ServiceBindingError`] for a path outside the service root, an
+/// ETag that cannot be read, or the service refusing the write.
+pub async fn call_service(
+    sap: &mut SapClient,
+    target: &ServiceTarget,
+    call: &ServiceCall<'_>,
+) -> Result<ServiceCallResult, ServiceBindingError> {
+    validate_service_path(call.path)?;
+    let url = join_service_path(&target.root, call.path)?;
+    let batch = call.content_type.starts_with("multipart/");
+    let accept = |headers: &mut HeaderMap| {
+        if !batch {
+            headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        }
+    };
+
+    let if_match = match (&call.if_match, call.method.changes_an_entity()) {
+        (IfMatch::Value(value), _) => Some(value.clone()),
+        (IfMatch::Read, false) => None,
+        (IfMatch::Read, true) => {
+            let mut headers = HeaderMap::new();
+            accept(&mut headers);
+            sap.send_to_service(reqwest::Method::GET, &url, &target.root, None, headers)
+                .await
+                .map_err(|source| ServiceBindingError::EtagRead {
+                    method: call.method,
+                    url: url.clone(),
+                    source,
+                })?
+                .etag
+        }
+    };
+
+    let mut headers = HeaderMap::new();
+    accept(&mut headers);
+    if call.body.is_some() {
+        let content_type = HeaderValue::from_str(call.content_type).map_err(|_| {
+            ServiceBindingError::HeaderInvalid {
+                value: call.content_type.to_owned(),
+                header: "Content-Type",
+            }
+        })?;
+        headers.insert(CONTENT_TYPE, content_type);
+    }
+    if let Some(value) = &if_match {
+        let value =
+            HeaderValue::from_str(value).map_err(|_| ServiceBindingError::HeaderInvalid {
+                value: value.clone(),
+                header: "If-Match",
+            })?;
+        headers.insert(IF_MATCH, value);
+    }
+    let method = reqwest::Method::from_bytes(call.method.as_str().as_bytes())
+        .unwrap_or(reqwest::Method::POST);
+    let response = sap
+        .send_to_service(method, &url, &target.root, call.body, headers)
+        .await
+        .map_err(|source| ServiceBindingError::CallFailed {
+            name: target.name.clone(),
+            method: call.method,
+            url: url.clone(),
+            source,
+        })?;
+    Ok(ServiceCallResult {
+        url,
+        if_match,
+        response,
+    })
+}
+
+/// What `binding get` reports: the response, as the service sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceGetResult {
     /// The path that was read: the registered service root plus the caller's.
     pub url: String,
     pub status: u16,
@@ -398,43 +624,28 @@ pub struct ServiceGetResult {
 /// `path` is the part after the service root, as written in
 /// `/IWFND/GW_CLIENT`: an entity set, key, navigation, `$metadata`, and query
 /// options. The root comes from the service's registration, so the caller
-/// never assembles V4's `srvd/…/0001/` form. Only a GET is sent, with no CSRF
-/// token, so actions and `$batch` (both POST) are unreachable.
+/// never assembles V4's `srvd/…/0001/` form. Only a GET is sent; writes are
+/// [`call_service`]'s.
 ///
 /// # Errors
 ///
-/// Returns [`ServiceBindingError`] for a malformed name or path, a binding
-/// that does not exist, is not active or is not published, or a response
-/// other than success, carrying the service's own message.
+/// Returns [`ServiceBindingError`] for a path outside the service root, or a
+/// response other than success, carrying the service's own message.
 pub async fn get_from_service(
     sap: &SapClient,
-    name: &str,
-    service_version: Option<&str>,
+    target: &ServiceTarget,
     path: &str,
 ) -> Result<ServiceGetResult, ServiceBindingError> {
-    let identity = read_identity(name)?;
     validate_service_path(path)?;
-    let binding = read_active_binding(sap, &identity).await?;
-    let service = choose_service(&identity.name, binding.services, service_version)?;
-    let details = read_details(sap, &identity.name, binding.protocol, &service).await?;
-    let (true, Some(root)) = (details.published, details.service_url) else {
-        return Err(ServiceBindingError::NotPublished {
-            name: identity.name,
-        });
-    };
-    let url = join_service_path(&root, path)?;
-
+    let url = join_service_path(&target.root, path)?;
     let response = sap.get_text_response(&url, &[]).await.map_err(|source| {
         ServiceBindingError::GetFailed {
-            name: identity.name.clone(),
+            name: target.name.clone(),
             url: url.clone(),
             source,
         }
     })?;
     Ok(ServiceGetResult {
-        name: identity.name,
-        protocol: binding.protocol,
-        service,
         url,
         status: response.status,
         content_type: response.content_type,
@@ -805,8 +1016,7 @@ fn publish_body(name: &str) -> String {
     )
 }
 
-fn publish_headers() -> reqwest::header::HeaderMap {
-    use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue};
+fn publish_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/xml"));
     headers.insert(

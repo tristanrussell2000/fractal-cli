@@ -54,6 +54,8 @@ pub(super) const ASKED: &[&str] = &[
     // but reversible by the opposite command.
     "fractal binding publish",
     "fractal binding unpublish",
+    // Writes through the application: no repository rule or journal applies.
+    "fractal binding call",
     // Change rows of a table. The rules do not look for `--execute`, so every run is asked about, as `delete` and
     // `undo` dry runs are.
     "fractal table set",
