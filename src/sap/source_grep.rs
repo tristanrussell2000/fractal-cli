@@ -11,6 +11,7 @@ use super::{
     adt_version::AdtVersion,
     class_include::ClassInclude,
     client::SapClient,
+    function_group::{group_of_part, parse_group_parts},
     object_source::{ObjectSourceError, listed_class_includes},
     package::{PackageError, PackageFailure, PackageItemsOptions, get_package_items},
     read_limit::ReadLimit,
@@ -260,17 +261,33 @@ impl GrepTarget {
     #[must_use]
     pub fn from_uri(uri: &str) -> Option<Self> {
         let uri = uri.trim_end_matches('/');
+        let decoded = |segment: &str| {
+            segment
+                .replace("%2f", "/")
+                .replace("%2F", "/")
+                .replace("%24", "$")
+                .to_ascii_uppercase()
+        };
+        if group_of_part(uri).is_some() || uri.starts_with(PROGRAM_INCLUDES) {
+            let kind = if uri.contains("/fmodules/") {
+                RepositoryKind::Func
+            } else {
+                RepositoryKind::Incl
+            };
+            return Some(Self {
+                kind,
+                adt_type: None,
+                name: decoded(uri.rsplit('/').next().unwrap_or(uri)),
+                uri: uri.to_owned(),
+            });
+        }
         RepositoryKind::ALL.into_iter().find_map(|kind| {
             let collection = kind.collection_path()?;
             let segment = uri.strip_prefix(collection)?.strip_prefix('/')?;
             (!segment.contains('/')).then(|| Self {
                 kind,
                 adt_type: None,
-                name: segment
-                    .replace("%2f", "/")
-                    .replace("%2F", "/")
-                    .replace("%24", "$")
-                    .to_ascii_uppercase(),
+                name: decoded(segment),
                 uri: uri.to_owned(),
             })
         })
@@ -280,7 +297,9 @@ impl GrepTarget {
 /// Main types and ADT types of kind `OTHER` that hold code Fractal does not
 /// read, so a search that meets one is incomplete. Any other `OTHER` has no
 /// source to search.
-const UNREAD_CODE_TYPES: [&str; 7] = ["PROG/I", "FUGR/I", "ENHO", "ENHS", "XSLT", "WAPA", "SFPF"];
+const UNREAD_CODE_TYPES: [&str; 5] = ["ENHO", "ENHS", "XSLT", "WAPA", "SFPF"];
+
+const PROGRAM_INCLUDES: &str = "/sap/bc/adt/programs/includes/";
 
 fn holds_unread_code(adt_type: &str) -> bool {
     let main_type = adt_type.split('/').next().unwrap_or(adt_type);
@@ -298,6 +317,8 @@ fn coverage(target: &GrepTarget) -> Coverage {
         RepositoryKind::Clas
         | RepositoryKind::Intf
         | RepositoryKind::Prog
+        | RepositoryKind::Incl
+        | RepositoryKind::Func
         | RepositoryKind::Tabl
         | RepositoryKind::Stru
         | RepositoryKind::Ddls
@@ -312,15 +333,15 @@ fn coverage(target: &GrepTarget) -> Coverage {
         | RepositoryKind::Srvb
         | RepositoryKind::Msag
         | RepositoryKind::Devc => Coverage::NoSource,
-        RepositoryKind::Fugr
-        | RepositoryKind::Func
-        | RepositoryKind::Enho
-        | RepositoryKind::Enhs => Coverage::NotRead,
+        RepositoryKind::Fugr => Coverage::Group,
+        RepositoryKind::Enho | RepositoryKind::Enhs => Coverage::NotRead,
     }
 }
 
 enum Coverage {
     Read,
+    /// Read as its modules and includes.
+    Group,
     NoSource,
     NotRead,
 }
@@ -363,10 +384,13 @@ pub async fn grep_objects(
     context: usize,
 ) -> GrepResult {
     let mut result = GrepResult::default();
+    let limit = ReadLimit::new();
     let mut readable = Vec::new();
+    let mut groups = Vec::new();
     for target in targets {
         match coverage(&target) {
             Coverage::Read => readable.push(target),
+            Coverage::Group => groups.push(target),
             Coverage::NoSource => {
                 *result
                     .without_source
@@ -380,8 +404,21 @@ pub async fn grep_objects(
             }),
         }
     }
+    for parts in join_all(
+        groups
+            .into_iter()
+            .map(|group| group_targets(sap, group, version, &limit)),
+    )
+    .await
+    {
+        match parts {
+            Ok(parts) => readable.extend(parts),
+            Err(skipped) => result.skipped.push(skipped),
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    readable.retain(|target| seen.insert(target.uri.clone()));
     result.objects_searched = readable.len();
-    let limit = ReadLimit::new();
     let searched = join_all(
         readable
             .into_iter()
@@ -410,12 +447,48 @@ fn type_label(target: &GrepTarget) -> String {
     }
 }
 
+/// A group's modules and includes, as targets of their own.
+async fn group_targets(
+    sap: &SapClient,
+    group: GrepTarget,
+    version: AdtVersion,
+    limit: &ReadLimit,
+) -> Result<Vec<GrepTarget>, Skipped> {
+    let skipped = |reason: String| Skipped {
+        kind: group.kind.as_str().to_owned(),
+        name: group.name.clone(),
+        reason,
+    };
+    let xml = limit
+        .get_text(
+            sap,
+            &format!("{}/objectstructure", group.uri),
+            &[("version", version.as_str())],
+        )
+        .await
+        .map_err(|error| {
+            skipped(format!(
+                "its modules and includes could not be listed: {error}"
+            ))
+        })?;
+    let parts = parse_group_parts(&xml).map_err(|error| {
+        skipped(format!(
+            "its modules and includes could not be parsed: {error}"
+        ))
+    })?;
+    Ok(parts
+        .into_iter()
+        .map(|part| GrepTarget {
+            kind: part.repository_kind(),
+            adt_type: None,
+            name: part.name,
+            uri: part.uri,
+        })
+        .collect())
+}
+
 fn not_read_reason(target: &GrepTarget) -> String {
     match (target.kind, target.adt_type.as_deref()) {
-        (RepositoryKind::Fugr | RepositoryKind::Func, _) | (_, Some("FUGR/I")) => {
-            "function groups and modules are not searched yet".to_owned()
-        }
-        (_, Some("PROG/I")) => "program includes are not searched yet".to_owned(),
         (RepositoryKind::Enho | RepositoryKind::Enhs, _) => {
             "enhancements are not searched".to_owned()
         }

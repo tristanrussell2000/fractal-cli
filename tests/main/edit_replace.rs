@@ -949,3 +949,81 @@ async fn a_local_types_write_goes_to_the_include_not_main() {
     assert_eq!(result.identity.source_uri, LOCAL_TYPES_PATH);
     server.verify().await;
 }
+
+#[tokio::test]
+/// Asking for a module's inactive version under its lock when it has none
+/// makes SAP drop the lock, so the read under the lock names no version.
+async fn a_function_module_is_found_in_its_group_and_written_there() {
+    const FM: AdtEditSession = AdtEditSession {
+        object_path: "/sap/bc/adt/functions/groups/zsample_g/fmodules/z_sample_fm",
+        source_path: "/sap/bc/adt/functions/groups/zsample_g/fmodules/z_sample_fm/source/main",
+        ..SESSION
+    };
+    const BEFORE: &str = "FUNCTION z_sample_fm.\nENDFUNCTION.\n";
+    const AFTER: &str = "FUNCTION z_sample_fm\n  IMPORTING iv_in TYPE i.\nENDFUNCTION.\n";
+    let server = MockServer::start().await;
+    FM.mount_csrf_session(&server).await;
+    FM.mount_no_staged_work(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/sap/bc/adt/repository/informationsystem/search"))
+        .and(query_param("query", "Z_SAMPLE_FM"))
+        .and(query_param("objectType", "FUGR/FF"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"<r:objectReferences xmlns:r="urn:test"><r:objectReference name="Z_SAMPLE_FM" type="FUGR/FF" packageName="ZAPP" uri="/sap/bc/adt/functions/groups/zsample_g/fmodules/z_sample_fm"/></r:objectReferences>"#,
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    FM.mount_lock(&server, None).await;
+    Mock::given(method("GET"))
+        .and(path(FM.source_path))
+        .and(header("x-sap-adt-sessiontype", "stateful"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(BEFORE))
+        .expect(1)
+        .mount(&server)
+        .await;
+    FM.source_read("inactive")
+        .respond_with(ResponseTemplate::new(200).set_body_string(AFTER))
+        .expect(1)
+        .mount(&server)
+        .await;
+    FM.source_write(None)
+        .and(body_string(AFTER))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    FM.mount_unlock(&server, ResponseTemplate::new(200)).await;
+
+    let profile = FM.profile(server.uri(), &["Z*"]);
+    let mut client = SapClient::new(&profile, "password".to_owned()).unwrap();
+    let request = AdtSourceReplacementRequest {
+        object_type: EditableAdtObjectType::FunctionModule,
+        name: "z_sample_fm".to_owned(),
+        replacement_source: AFTER.to_owned(),
+        ..replacement_request()
+    };
+    let result = replace_adt_source_atomically(&mut client, &profile.edit_policy(), &request)
+        .await
+        .unwrap();
+
+    assert_eq!(result.identity.name, "Z_SAMPLE_FM");
+    assert_eq!(result.identity.object_uri, FM.object_path);
+    assert_eq!(result.stored.source, AFTER);
+    let requests = server.received_requests().await.unwrap();
+    let locked_read = requests
+        .iter()
+        .find(|request| {
+            request.url.path() == FM.source_path
+                && request.method.as_str() == "GET"
+                && request.headers.contains_key("x-sap-adt-sessiontype")
+        })
+        .unwrap();
+    assert!(
+        locked_read
+            .url
+            .query_pairs()
+            .all(|(key, _)| key != "version")
+    );
+    server.verify().await;
+}

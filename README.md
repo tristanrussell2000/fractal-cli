@@ -217,19 +217,22 @@ dumps from the last 24 hours, each with the command that reads it.
 
 The `object` commands take the object as its ADT URI, as `TYPE:NAME` such as `CLAS:ZCL_SAMPLE`, or
 by its name alone, which Fractal looks up (a function module too, since its group is in the URI);
-a name two objects share is refused with both listed.
+a name two objects share is refused with both listed. An include, a program's or a function
+group's, is `INCL:NAME`.
 
 In a large class, `fractal object outline <OBJECT>` lists the types, attributes, methods and local
 classes with the lines each is declared and implemented at, and `fractal object source <OBJECT>
 --method NAME` reads just that method (`LCL_Y=>NAME` for a local class's), numbered with the
-lines of its source. `fractal object definition <OBJECT> --line 38 --symbol sum_of` says where a
+lines of its source. For a function group, `object outline FUGR:ZSAMPLE` lists its function modules
+and includes. `fractal object definition <OBJECT> --line 38 --symbol sum_of` says where a
 name used on that line is declared, and `--implementation` where it is implemented.
 
 `fractal object grep c_auth_spt c_auth_prd --object ZCL_SAMPLE --object BDEF:ZI_SAMPLE` finds
 text in source, any of several texts, literally and ignoring case unless `--regex` or
 `--case-sensitive`; `--package ZSAMPLE` searches a package and its subpackages instead. Each match
-names the method, form or event block it is in. A package search lists every object holding code
-it did not read, such as a function group, and then reports `complete: false`.
+names the method, form, function module or event block it is in. A function group is searched as
+its modules and includes. A package search lists every object holding code it did not read, such as
+an enhancement, and then reports `complete: false`.
 
 `fractal object compare ZCL_SAMPLE DDLS:ZI_SAMPLE --with QAS` compares objects with another
 system's copies: `identical`, `layout_only`, `different` with a diff, or `missing` on one side. Layout
@@ -268,14 +271,16 @@ the `error [code]` line comes last.
 
 ### Editing safety
 
-The `edit` commands only touch objects in your profile's customer namespaces (`Z*` and `Y*`
-by default). `edit patch`, `edit set` and `edit set-xml` save the object inactive. Activation
-is `edit activate`, or `--activate` on the write itself, and either way it syntax-checks first and
-verifies the result. If a write's activation fails, the write stays saved inactive and the error
-says so. It works for metadata objects too (`DTEL`, `DOMA`, `TTYP`, `MSAG`,
-`SRVB`), where there is no source to check and success is proved by reading the document
-back as active. `fractal delete` refuses when other objects still reference the target
-unless `--force` is given, and when another user has unactivated work on it unless
+The `edit` commands only touch objects in your profile's customer namespaces (`Z*` and `Y*` by
+default). `edit patch`, `edit set` and `edit set-xml` save the object inactive. Activation is `edit
+activate`, or `--activate` on the write itself, and either way it syntax-checks first and verifies
+the result. If a write's activation fails, the write stays saved inactive and the error says so. It
+works for metadata objects too (`DTEL`, `DOMA`, `TTYP`, `MSAG`, `SRVB`), where there is no source to
+check and success is proved by reading the document back as active. Function modules (`FUNC`) and
+includes (`INCL`) are edited like any source: a module's source carries its signature, and each
+module and include locks and activates on its own. A function group's include falls under its
+group's namespace and package. `fractal delete` refuses when other objects still reference the
+target unless `--force` is given, and when another user has unactivated work on it unless
 `--delete-staged` is given: that work goes with the object, and the journal does not keep it.
 
 To edit a whole source as a file, save it with `--raw` and write it back. Fractal always gives you LF

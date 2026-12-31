@@ -4,11 +4,11 @@ use thiserror::Error;
 
 use super::{
     client::SapClient,
-    editable_source::EditableAdtObjectType,
     exec_class::{
         ExecClassError, executor_class_name, new_run_id, rerun_executor, run_generated_source,
     },
     executor_lock::{ExecutorLockError, lock_executor},
+    repository_kind::{CLASSES, uri_under},
 };
 use crate::journal::JournalError;
 use crate::journal::entry::ObjectRef;
@@ -279,7 +279,7 @@ pub async fn run_abap(
         (Some(journal), RunMode::Commit) => Some(journal.begin_run(
             ObjectRef {
                 name: class.clone(),
-                uri: EditableAdtObjectType::Class.object_uri(&class),
+                uri: uri_under(CLASSES, &class),
             },
             code,
         )?),

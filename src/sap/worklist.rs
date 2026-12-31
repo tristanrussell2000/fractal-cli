@@ -12,6 +12,7 @@ use super::{
     class_include::ClassInclude,
     client::{SapClient, SapClientError},
     find_attribute_value, find_child, find_non_empty_attribute,
+    repository_kind::{AdtObjectType, RepositoryKind},
 };
 use crate::reportable_error::{Report, ReportableError};
 
@@ -112,7 +113,9 @@ fn inactive_object_response_contains_uri(
 /// sections are folded into the class.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InactiveObject {
-    /// The type before the first `/` of ADT's type: `CLAS` for `CLAS/OC`.
+    /// The type Fractal names it by: `CLAS` for `CLAS/OC`, `FUNC` for a
+    /// function module (`FUGR/FF`), `INCL` for an include of a program or a
+    /// group, and otherwise the type before the first `/` of ADT's type.
     pub object_type: String,
     pub adt_type: String,
     pub name: String,
@@ -195,7 +198,12 @@ fn parse_inactive_objects(response: &str) -> Result<Vec<InactiveObject>, Inactiv
             .iter()
             .position(|known| known.uri.eq_ignore_ascii_case(&object_uri))
             .unwrap_or_else(|| {
-                let object_type = adt_type.split('/').next().unwrap_or_default().to_owned();
+                let object_type = match AdtObjectType::parse(&adt_type).kind() {
+                    RepositoryKind::Other => {
+                        adt_type.split('/').next().unwrap_or_default().to_owned()
+                    }
+                    kind => kind.as_str().to_owned(),
+                };
                 objects.push(InactiveObject {
                     object_type,
                     adt_type: if part.is_some() {
@@ -256,6 +264,30 @@ fn transport_of(reference: roxmltree::Node<'_, '_>) -> Option<InactiveTransport>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_staged_module_and_includes_are_named_as_fractal_takes_them() {
+        let xml = r#"<ioc:inactiveObjects xmlns:ioc="http://www.sap.com/abapxml/inactiveCtsObjects" xmlns:adtcore="http://www.sap.com/adt/core">
+            <ioc:entry><ioc:object><ioc:ref adtcore:uri="/sap/bc/adt/functions/groups/zsample/fmodules/z_sample_read" adtcore:type="FUGR/FF" adtcore:name="Z_SAMPLE_READ" adtcore:parentUri="/sap/bc/adt/functions/groups/zsample"/></ioc:object></ioc:entry>
+            <ioc:entry><ioc:object><ioc:ref adtcore:uri="/sap/bc/adt/functions/groups/zsample/includes/lzsampletop" adtcore:type="FUGR/I" adtcore:name="LZSAMPLETOP" adtcore:parentUri="/sap/bc/adt/functions/groups/zsample"/></ioc:object></ioc:entry>
+            <ioc:entry><ioc:object><ioc:ref adtcore:uri="/sap/bc/adt/programs/includes/zsample_top" adtcore:type="PROG/I" adtcore:name="ZSAMPLE_TOP"/></ioc:object></ioc:entry>
+            <ioc:entry><ioc:object><ioc:ref adtcore:uri="/sap/bc/adt/functions/groups/zsample" adtcore:type="FUGR/F" adtcore:name="ZSAMPLE"/></ioc:object></ioc:entry>
+        </ioc:inactiveObjects>"#;
+        let named: Vec<(String, String)> = parse_inactive_objects(xml)
+            .unwrap()
+            .into_iter()
+            .map(|object| (object.object_type, object.name))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("FUGR".to_owned(), "ZSAMPLE".to_owned()),
+                ("FUNC".to_owned(), "Z_SAMPLE_READ".to_owned()),
+                ("INCL".to_owned(), "LZSAMPLETOP".to_owned()),
+                ("INCL".to_owned(), "ZSAMPLE_TOP".to_owned()),
+            ]
+        );
+    }
 
     /// A live answer, renamed: a new class in `$TMP` and a new program on a
     /// task of a request. The program is listed after the "no transport"

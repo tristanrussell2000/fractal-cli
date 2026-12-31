@@ -138,3 +138,49 @@ async fn an_unknown_type_is_refused_before_any_request() {
     let error = resolve(&server, "CLAS:").await.unwrap_err();
     assert!(error.starts_with("invalid_object_spec"), "{error}");
 }
+
+#[tokio::test]
+async fn a_program_include_is_found_by_the_search() {
+    let server = server_answering(
+        "ZSAMPLE_TOP",
+        r#"<r:objectReferences xmlns:r="urn:test"><r:objectReference name="ZSAMPLE_TOP" type="PROG/I" packageName="ZAPP" uri="/sap/bc/adt/programs/includes/zsample_top"/></r:objectReferences>"#,
+    )
+    .await;
+
+    for given in ["ZSAMPLE_TOP", "INCL:zsample_top"] {
+        assert_eq!(
+            resolve(&server, given).await.unwrap(),
+            "/sap/bc/adt/programs/includes/zsample_top"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_group_include_the_search_misses_is_found_in_the_group_its_name_gives() {
+    let server =
+        server_answering("LZSAMPLETOP", "<r:objectReferences xmlns:r=\"urn:test\"/>").await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/sap/bc/adt/functions/groups/zsample/includes/lzsampletop",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<finclude/>"))
+        .mount(&server)
+        .await;
+
+    for given in ["LZSAMPLETOP", "INCL:lzsampletop"] {
+        assert_eq!(
+            resolve(&server, given).await.unwrap(),
+            "/sap/bc/adt/functions/groups/zsample/includes/lzsampletop"
+        );
+    }
+    Mock::given(method("GET"))
+        .and(path("/sap/bc/adt/repository/informationsystem/search"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("<r:objectReferences xmlns:r=\"urn:test\"/>"),
+        )
+        .mount(&server)
+        .await;
+    let error = resolve(&server, "INCL:LZSAMPLEF01").await.unwrap_err();
+    assert!(error.starts_with("object_not_found"), "{error}");
+}

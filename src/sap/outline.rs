@@ -92,7 +92,7 @@ impl ReportableError for OutlineError {
             Self::Parse(_) => Report::new("outline_response_invalid")
                 .with_hint("SAP's object structure was not valid ADT XML."),
             Self::Unsupported(_) => Report::new("outline_unsupported")
-                .with_hint("Read the source with `fractal object source`; a CDS view's fields come from `fractal object show`."),
+                .with_hint("Outlines are for classes, interfaces and function groups. Read the source with `fractal object source`; a CDS view's fields come from `fractal object show`."),
             Self::NoSuchMethod { .. } => Report::new("outline_no_such_method")
                 .with_hint("Run `fractal object outline` for the methods it has. A local class's method is written LCL_NAME=>METHOD."),
         }

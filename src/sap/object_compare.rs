@@ -224,6 +224,8 @@ const fn has_source(kind: RepositoryKind) -> bool {
         RepositoryKind::Clas
             | RepositoryKind::Intf
             | RepositoryKind::Prog
+            | RepositoryKind::Incl
+            | RepositoryKind::Func
             | RepositoryKind::Tabl
             | RepositoryKind::Stru
             | RepositoryKind::Ddls

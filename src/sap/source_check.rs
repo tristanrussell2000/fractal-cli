@@ -8,7 +8,7 @@ use super::{
     client::{SapClient, SapClientError},
     editable_source::{
         EditableAdtObjectType, EditableAdtSourceIdentity, EditableAdtSourceTargetError,
-        editable_source_identity,
+        locate_source_identity,
     },
     find_attribute_value,
     worklist::probe_inactive_adt_source,
@@ -130,8 +130,9 @@ pub async fn check_adt_stored_source(
     name: &str,
     version: AdtVersion,
 ) -> Result<AdtSourceCheckResult, AdtSourceCheckError> {
-    let identity =
-        editable_source_identity(object_type, name).map_err(AdtSourceCheckError::InvalidObject)?;
+    let identity = locate_source_identity(sap, object_type, name)
+        .await
+        .map_err(AdtSourceCheckError::InvalidObject)?;
     let inactive_version_exists = if version == AdtVersion::Inactive {
         probe_inactive_adt_source(sap, &identity.object_uri)
             .await
@@ -326,7 +327,11 @@ mod tests {
     use super::*;
 
     fn sample_identity() -> EditableAdtSourceIdentity {
-        editable_source_identity(EditableAdtObjectType::Class, "zcl_sample").unwrap()
+        super::super::editable_source::editable_source_identity(
+            EditableAdtObjectType::Class,
+            "zcl_sample",
+        )
+        .unwrap()
     }
 
     #[test]

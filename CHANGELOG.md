@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Function modules and includes can be edited**: `edit read`, `set`, `patch`, `check`,
+  `activate` and `discard` take `--type FUNC` and `--type INCL`, and `undo` reverses them. A
+  module is found in its group by name. `INCL` is a new type for both a program's includes and a
+  function group's (`LZSAMPLETOP`, `F01`, …); the namespace and package rules apply to a group's
+  include through its group. Each module and include locks and activates on its own, so two people
+  can work in one group. Creating and deleting them is not there yet.
+- **`fractal object outline FUGR:<group>` lists a group's function modules and includes**, each
+  named the way `object source FUNC:` or `INCL:` reads it.
+- **`object grep` reads function groups and includes**: a group is searched as all its modules and
+  includes, and a package search covers them, so it no longer reports them as unread.
+- **`object compare` compares function modules and includes.**
+
+### Changed
+
+- `edit inactive` names a staged function module `FUNC:` and an include `INCL:`, as `edit activate
+  --object` takes them, instead of by SAP's main type.
+
+### Fixed
+
+- `object definition` read the wrong source for a definition in a function group's include.
+
 ## 0.20.0
 
 ### Added

@@ -179,26 +179,40 @@ pub async fn authorize_object_package(
 
 /// Reads the package name out of an object's metadata XML.
 ///
-/// Every ADT family carries the same element. Read `adtcore:name` rather than
-/// the URI: DDLS adds a redundant `adtcore:packageName`, and the URI is
-/// percent-encoded (`$TMP` appears there as `%24tmp`).
+/// Every ADT family carries the same element, except a function module and a
+/// group's include, which name their group's package on the group reference.
+/// Read `adtcore:name` rather than the URI: DDLS adds a redundant
+/// `adtcore:packageName`, and the URI is percent-encoded (`$TMP` appears there
+/// as `%24tmp`).
 ///
 /// # Errors
 ///
 /// Returns [`AdtResponseParseError`] when the response is not valid XML. A
-/// well-formed document with no `packageRef` is `Ok(None)`, which the caller
+/// well-formed document with neither is `Ok(None)`, which the caller
 /// treats as unproven rather than as a parse failure.
 pub fn package_of_object_xml(xml: &str) -> Result<Option<String>, AdtResponseParseError> {
     let document = parse_adt_document(xml)?;
-    let Some(package_ref) = find_child(document.root_element(), "packageRef") else {
-        return Ok(None);
-    };
-    Ok(find_non_empty_attribute(package_ref, "name"))
+    let root = document.root_element();
+    if let Some(package_ref) = find_child(root, "packageRef") {
+        return Ok(find_non_empty_attribute(package_ref, "name"));
+    }
+    // A function module or a group's include is in its group's package.
+    Ok(find_child(root, "containerRef")
+        .and_then(|container| find_non_empty_attribute(container, "packageName")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_function_module_is_in_its_groups_package() {
+        let xml = r#"<fmodule:abapFunctionModule xmlns:fmodule="http://www.sap.com/adt/functions/fmodules" xmlns:adtcore="http://www.sap.com/adt/core" adtcore:name="Z_SAMPLE_READ" adtcore:type="FUGR/FF"><adtcore:containerRef adtcore:uri="/sap/bc/adt/functions/groups/zsample" adtcore:type="FUGR/F" adtcore:name="ZSAMPLE" adtcore:packageName="ZSAMPLE_PKG"/></fmodule:abapFunctionModule>"#;
+        assert_eq!(
+            package_of_object_xml(xml).unwrap().as_deref(),
+            Some("ZSAMPLE_PKG")
+        );
+    }
 
     fn policy(packages: Option<Vec<&str>>) -> EditPolicy {
         EditPolicy {

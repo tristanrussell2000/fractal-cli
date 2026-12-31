@@ -13,8 +13,8 @@ use super::{
     edit_session::{AdtEditSessionError, lock_left},
     editable_source::{
         AdtEditTargetValidationError, AdtSourceReadError, AdtSourceSnapshot, EditableAdtObjectType,
-        EditableAdtSourceIdentity, ValidatedAdtEditTarget, read_adt_source_by_identity,
-        validate_adt_include_edit_target,
+        EditableAdtSourceIdentity, ValidatedAdtEditTarget, locate_adt_edit_target,
+        read_adt_source_by_identity,
     },
     inactive_source_save::{
         InactiveSourceSaveError, PlannedInactiveSourceChange, TargetSource,
@@ -163,7 +163,7 @@ pub async fn preview_adt_source_replacement(
     policy: &EditPolicy,
     request: &AdtSourceReplacementRequest,
 ) -> Result<AdtSourceReplacementPreview, AdtSourceReplacementError> {
-    let target = validate_replacement_request(policy, request)?;
+    let target = validate_replacement_request(sap, policy, request).await?;
     authorize_object_package(
         sap,
         policy,
@@ -214,7 +214,7 @@ pub async fn replace_adt_source_atomically(
     policy: &EditPolicy,
     request: &AdtSourceReplacementRequest,
 ) -> Result<AdtSourceReplacementWriteResult, AdtSourceReplacementError> {
-    let target = validate_replacement_request(policy, request)?;
+    let target = validate_replacement_request(sap, policy, request).await?;
     authorize_object_package(
         sap,
         policy,
@@ -290,17 +290,20 @@ async fn target_source(
     })
 }
 
-fn validate_replacement_request(
+async fn validate_replacement_request(
+    sap: &SapClient,
     policy: &EditPolicy,
     request: &AdtSourceReplacementRequest,
 ) -> Result<ValidatedAdtEditTarget, AdtSourceReplacementError> {
-    let target = validate_adt_include_edit_target(
+    let target = locate_adt_edit_target(
+        sap,
         request.object_type,
         &request.name,
         request.include,
         policy,
         request.transport.as_deref(),
-    )?;
+    )
+    .await?;
     if !request.blank_allowed && request.replacement_source.trim().is_empty() {
         return Err(AdtSourceReplacementError::Replacement {
             identity: Box::new(target.identity),

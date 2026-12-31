@@ -13,6 +13,7 @@ use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::{
     adt_version::AdtVersion,
     client::SapClient,
+    function_group::{GroupPart, group_parts, is_group_uri},
     object_address::object_uri,
     object_source::{ByteRangeOptions, get_source, resolve_source_target},
     outline::{
@@ -49,7 +50,18 @@ pub struct OutlineOutput {
     uri: String,
     version: &'static str,
     #[serde(flatten)]
-    outline: Outline,
+    outline: OutlineBody,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum OutlineBody {
+    Object(Outline),
+    /// A function group's outline is its parts.
+    Group {
+        name: String,
+        parts: Vec<GroupPart>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -94,15 +106,34 @@ pub async fn object_outline(
     args: &OutlineArgs,
 ) -> Result<OutlineOutput, Reported> {
     let (profile_name, _profile, client) = connect(explicit_profile).await?;
-    let object = resolve_source_target(&object_uri(&client, &args.uri).await?, None)?;
-    let version = args.version.into();
+    let uri = object_uri(&client, &args.uri).await?;
+    let version: AdtVersion = args.version.into();
+    if is_group_uri(&uri) {
+        let parts = group_parts(&client, &uri, version.as_str()).await?;
+        return Ok(OutlineOutput {
+            ok: true,
+            profile: profile_name,
+            version: version_name(version),
+            outline: OutlineBody::Group {
+                name: uri
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .replace("%2f", "/")
+                    .to_ascii_uppercase(),
+                parts,
+            },
+            uri,
+        });
+    }
+    let object = resolve_source_target(&uri, None)?;
     let outline = get_outline(&client, &object.object_uri, version).await?;
     Ok(OutlineOutput {
         ok: true,
         profile: profile_name,
         uri: object.object_uri,
         version: version_name(version),
-        outline,
+        outline: OutlineBody::Object(outline),
     })
 }
 
@@ -169,11 +200,14 @@ pub async fn object_definition(
 
 /// The text of the line a definition points at, from the active version.
 async fn target_line(client: &SapClient, definition: &Definition) -> Option<String> {
-    let object_uri = definition
-        .uri
-        .split("/source/")
-        .next()
-        .and_then(|uri| uri.split("/includes/").next())?;
+    let source = definition.uri.split("/source/").next()?;
+    // A function group's include is an object of its own; only a class's
+    // includes are streams of their class.
+    let object_uri = if source.contains("/oo/classes/") {
+        source.split("/includes/").next()?
+    } else {
+        source
+    };
     let include = definition
         .uri
         .rsplit_once("/includes/")
@@ -199,7 +233,22 @@ pub fn print_object_outline(result: &OutlineOutput, output: OutputFormat) {
         print_json(result);
         return;
     }
-    out!("{}", render_outline(result));
+    match &result.outline {
+        OutlineBody::Object(outline) => out!("{}", render_outline(outline, result.version)),
+        OutlineBody::Group { name, parts } => {
+            let mut text = format!("{name} (FUGR/F, {})\n", result.version);
+            let rows: Vec<Vec<String>> = parts
+                .iter()
+                .map(|part| vec![part.kind.to_owned(), part.name.clone()])
+                .collect();
+            text.push_str(&tabular::render_grid(
+                &[tabular::plain_column("KIND"), tabular::plain_column("NAME")],
+                &rows,
+            ));
+            let _ = writeln!(text, "-- read one with `fractal object source KIND:NAME`");
+            out!("{text}");
+        }
+    }
 }
 
 fn render_range(range: Option<&LineRange>) -> String {
@@ -212,14 +261,9 @@ fn render_range(range: Option<&LineRange>) -> String {
     })
 }
 
-fn render_outline(result: &OutlineOutput) -> String {
-    let outline = &result.outline;
+fn render_outline(outline: &Outline, version: &str) -> String {
     let mut text = String::new();
-    let _ = writeln!(
-        text,
-        "{} ({}, {})",
-        outline.name, outline.adt_type, result.version
-    );
+    let _ = writeln!(text, "{} ({}, {version})", outline.name, outline.adt_type);
     let _ = write!(
         text,
         "declaration: {}",

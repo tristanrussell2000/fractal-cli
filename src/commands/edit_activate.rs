@@ -292,7 +292,7 @@ pub struct GroupTypeError(String);
 impl ReportableError for GroupTypeError {
     fn report(&self) -> Report {
         Report::new("edit_activation_group_type_unsupported").with_hint(format!(
-            "Activate it on its own with `--type` and `--name`; the group can take CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX and DCLS. ({})",
+            "Activate it on its own with `--type` and `--name`; the group can take CLAS, INTF, PROG, INCL, FUNC, DDLS, TABL, STRU, BDEF, SRVD, DDLX and DCLS. ({})",
             self.0
         ))
     }

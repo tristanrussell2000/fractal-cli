@@ -871,9 +871,11 @@ pub enum ObjectCommand {
     /// never been activated declares itself "new".
     Show(ObjectShowArgs),
     /// List a class's or interface's types, constants, attributes, methods
-    /// and local classes, with the lines each is declared and implemented at.
+    /// and local classes, with the lines each is declared and implemented at;
+    /// or a function group's function modules and includes.
     ///
-    /// Read one method with `object source <OBJECT> --method NAME`.
+    /// Read one method with `object source <OBJECT> --method NAME`, and one
+    /// part of a group with `object source FUNC:NAME` or `INCL:NAME`.
     Outline(OutlineArgs),
     /// Find where a name used in a source is declared.
     ///
@@ -1303,7 +1305,7 @@ pub struct ObjectDeleteArgs {
 
 #[derive(Debug, Args)]
 pub struct EditSourceReadArgs {
-    /// Source object type: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS.
+    /// Source object type: CLAS, INTF, PROG, INCL, FUNC, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS.
     #[arg(long = "type")]
     pub(crate) object_type: String,
     /// ABAP repository object name.
@@ -1369,7 +1371,7 @@ impl From<VersionArg> for AdtVersion {
 
 #[derive(Debug, Args)]
 pub struct EditSourceCheckArgs {
-    /// Source object type: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS.
+    /// Source object type: CLAS, INTF, PROG, INCL, FUNC, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS.
     #[arg(long = "type")]
     pub(crate) object_type: String,
     /// ABAP repository object name.
@@ -1382,9 +1384,9 @@ pub struct EditSourceCheckArgs {
 
 #[derive(Debug, Args)]
 pub struct EditActivateArgs {
-    /// Object type to activate: a source type (CLAS, INTF, PROG, DDLS, TABL,
-    /// STRU, BDEF, SRVD, DDLX, DCLS) or a metadata type (DTEL, DOMA, TTYP,
-    /// MSAG, SRVB). Not with --object.
+    /// Object type to activate: a source type (CLAS, INTF, PROG, INCL, FUNC,
+    /// DDLS, TABL, STRU, BDEF, SRVD, DDLX, DCLS) or a metadata type (DTEL,
+    /// DOMA, TTYP, MSAG, SRVB). Not with --object.
     #[arg(
         long = "type",
         required_unless_present = "objects",
@@ -1413,7 +1415,7 @@ pub struct EditActivateArgs {
 
 #[derive(Debug, Args)]
 pub struct EditSourceDiscardArgs {
-    /// Source object type: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS.
+    /// Source object type: CLAS, INTF, PROG, INCL, FUNC, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS.
     #[arg(long = "type")]
     pub(crate) object_type: String,
     /// ABAP repository object name.
@@ -1426,7 +1428,7 @@ pub struct EditSourceDiscardArgs {
 
 #[derive(Debug, Args)]
 pub struct EditSourcePatchArgs {
-    /// Source object type: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS.
+    /// Source object type: CLAS, INTF, PROG, INCL, FUNC, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS.
     #[arg(long = "type")]
     pub(crate) object_type: String,
     /// ABAP repository object name.
@@ -1470,7 +1472,7 @@ pub struct EditSourcePatchArgs {
 
 #[derive(Debug, Args)]
 pub struct EditSourceSetArgs {
-    /// Source object type: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS.
+    /// Source object type: CLAS, INTF, PROG, INCL, FUNC, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS.
     #[arg(long = "type")]
     pub(crate) object_type: String,
     /// ABAP repository object name.
@@ -1711,7 +1713,8 @@ pub struct VersionArgs {
 
 #[derive(Debug, Args)]
 pub struct OutlineArgs {
-    /// The class or interface: its ADT URI, TYPE:NAME, or its name.
+    /// The class, interface or function group: its ADT URI, TYPE:NAME, or
+    /// its name. A group lists its function modules and includes.
     #[arg(value_name = "OBJECT")]
     pub(crate) uri: String,
     /// Stored version to outline.

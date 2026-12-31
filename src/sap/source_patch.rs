@@ -11,7 +11,7 @@ use super::{
     class_include::ClassInclude,
     client::SapClient,
     edit_session::{AdtEditSessionError, lock_left},
-    editable_source::{AdtSourceSnapshot, validate_adt_include_edit_target},
+    editable_source::{AdtSourceSnapshot, locate_adt_edit_target},
     inactive_source_save::{
         InactiveSourceSaveError, PlannedInactiveSourceChange, TargetSource,
         save_inactive_source_atomically,
@@ -168,13 +168,15 @@ pub async fn patch_adt_source_atomically(
     policy: &EditPolicy,
     request: &AdtSourcePatchRequest,
 ) -> Result<AdtSourcePatchWriteResult, AdtSourcePatchError> {
-    let target = validate_adt_include_edit_target(
+    let target = locate_adt_edit_target(
+        sap,
         request.object_type,
         &request.name,
         request.include,
         policy,
         request.transport.as_deref(),
-    )?;
+    )
+    .await?;
     authorize_object_package(
         sap,
         policy,
@@ -242,13 +244,15 @@ pub async fn preview_adt_source_patch(
     policy: &EditPolicy,
     request: &AdtSourcePatchRequest,
 ) -> Result<AdtSourcePatchPreview, AdtSourcePatchError> {
-    let target = validate_adt_include_edit_target(
+    let target = locate_adt_edit_target(
+        sap,
         request.object_type,
         &request.name,
         request.include,
         policy,
         request.transport.as_deref(),
-    )?;
+    )
+    .await?;
     authorize_object_package(
         sap,
         policy,

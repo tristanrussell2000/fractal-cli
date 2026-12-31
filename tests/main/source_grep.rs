@@ -136,7 +136,7 @@ async fn a_source_that_cannot_be_read_is_reported_and_the_rest_still_searched() 
 }
 
 #[tokio::test]
-async fn a_package_search_skips_unread_code_by_name_and_counts_kinds_without_source() {
+async fn a_package_search_reads_groups_and_includes_and_skips_unread_code() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/sap/bc/adt/core/discovery"))
@@ -164,15 +164,53 @@ async fn a_package_search_skips_unread_code_by_name_and_counts_kinds_without_sou
         "managed implementation in class zbp_sample unique;\ndefine behavior for ZI_Sample\nlock master\n{ field ( readonly ) Status; }",
     )
     .await;
+    mount(
+        &server,
+        "/sap/bc/adt/functions/groups/zsample_fg/objectstructure",
+        r#"<abapsource:objectStructureElement xmlns:abapsource="http://www.sap.com/adt/abapsource" xmlns:adtcore="http://www.sap.com/adt/core" xmlns:atom="http://www.w3.org/2005/Atom" adtcore:name="ZSAMPLE_FG" adtcore:type="FUGR/F"><abapsource:objectStructureElement adtcore:name="Z_SAMPLE_SET_STATUS" adtcore:type="FUGR/FF"><atom:link rel="http://www.sap.com/adt/relations/source/definitionIdentifier" href="/sap/bc/adt/functions/groups/zsample_fg/fmodules/z_sample_set_status/source/main"/></abapsource:objectStructureElement><abapsource:objectStructureElement adtcore:name="LZSAMPLE_FGTOP" adtcore:type="FUGR/I"><atom:link rel="http://www.sap.com/adt/relations/source/definitionIdentifier" href="/sap/bc/adt/functions/groups/zsample_fg/includes/lzsample_fgtop/source/main"/></abapsource:objectStructureElement></abapsource:objectStructureElement>"#,
+    )
+    .await;
+    mount(
+        &server,
+        "/sap/bc/adt/functions/groups/zsample_fg/fmodules/z_sample_set_status/source/main",
+        "FUNCTION z_sample_set_status\n  IMPORTING iv_status TYPE c.\nENDFUNCTION.",
+    )
+    .await;
+    mount(
+        &server,
+        "/sap/bc/adt/functions/groups/zsample_fg/includes/lzsample_fgtop/source/main",
+        "FUNCTION-POOL zsample_fg.",
+    )
+    .await;
+    mount(
+        &server,
+        "/sap/bc/adt/programs/includes/zsample_top/source/main",
+        "DATA gv_status TYPE c.",
+    )
+    .await;
     let mut client = SapClient::new(&profile(server.uri()), "password".to_owned()).unwrap();
 
     let (targets, failed) = package_targets(&mut client, "zsample").await.unwrap();
     let result = grep_objects(&client, targets, &pattern("status"), AdtVersion::Active, 0).await;
 
     assert!(failed.is_empty());
-    assert_eq!(result.objects_searched, 1);
-    assert_eq!(result.found[0].matches[0].line, 4);
-    assert_eq!(result.found[0].matches[0].block, None);
+    assert_eq!(result.objects_searched, 4);
+    assert_eq!(
+        result
+            .found
+            .iter()
+            .map(|found| (
+                found.target.kind.as_str(),
+                found.target.name.as_str(),
+                found.matches[0].line
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("BDEF", "ZI_SAMPLE", 4),
+            ("INCL", "ZSAMPLE_TOP", 1),
+            ("FUNC", "Z_SAMPLE_SET_STATUS", 1),
+        ]
+    );
     assert_eq!(result.without_source.get("DTEL"), Some(&1));
     assert_eq!(result.without_source.get("G4BA"), Some(&1));
     assert_eq!(
@@ -181,11 +219,7 @@ async fn a_package_search_skips_unread_code_by_name_and_counts_kinds_without_sou
             .iter()
             .map(|skipped| (skipped.kind.as_str(), skipped.reason.as_str()))
             .collect::<Vec<_>>(),
-        [
-            ("ENHO/XH", "enhancements are not searched"),
-            ("FUGR", "function groups and modules are not searched yet"),
-            ("PROG/I", "program includes are not searched yet"),
-        ]
+        [("ENHO/XH", "enhancements are not searched")]
     );
 }
 

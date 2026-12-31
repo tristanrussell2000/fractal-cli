@@ -83,7 +83,7 @@ pub struct UnsupportedObjectTypeError(pub String);
 impl ReportableError for UnsupportedObjectTypeError {
     fn report(&self) -> Report {
         Report::new("unsupported_object_type")
-            .with_hint("Source-based types: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, DCLS. Metadata types, which have no source: DTEL, DOMA, TTYP, MSAG.")
+            .with_hint("Source-based types: CLAS, INTF, PROG, INCL, FUNC, DDLS, TABL, STRU, BDEF, SRVD, DDLX, DCLS. Metadata types, which have no source: DTEL, DOMA, TTYP, MSAG.")
             .with_command(suggested_command::object_kinds())
     }
 }

@@ -27,8 +27,8 @@ use super::{
     client::{SapClient, SapClientError},
     editable_source::{
         AdtEditTargetValidationError, AdtSourceReadError, AdtSourceReadResult,
-        EditableAdtObjectType, editable_source_identity, read_adt_include_source_for_edit,
-        read_adt_source_for_edit,
+        EditableAdtObjectType, read_adt_include_source_for_edit, read_adt_source_for_edit,
+        recorded_source_identity,
     },
     metadata_activation::{
         ACTIVE_VERSION, MetadataObjectActivationError, MetadataObjectActivationRequest,
@@ -498,10 +498,10 @@ fn undo_identity(
 ) -> Result<AdtObjectIdentity, AdtEditTargetValidationError> {
     match object.family() {
         AdtObjectFamily::Source(object_type) => {
-            let identity = editable_source_identity(object_type, object.name())
+            let identity = recorded_source_identity(object_type, object.name(), object.uri())
                 .map_err(AdtEditTargetValidationError::InvalidObject)?;
             super::editable_source::validate_customer_namespace(
-                &identity.name,
+                &identity.namespace_name(),
                 &policy.customer_namespaces,
             )?;
             Ok(identity.into())

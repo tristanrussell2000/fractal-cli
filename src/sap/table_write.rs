@@ -5,11 +5,11 @@ use thiserror::Error;
 
 use super::{
     client::SapClient,
-    editable_source::EditableAdtObjectType,
     exec_class::{
         ExecClassError, executor_class_name, new_run_id, rerun_executor, run_generated_source,
     },
     executor_lock::{ExecutorLockError, lock_executor},
+    repository_kind::{TABLES, uri_under},
     table::{
         QueryOptions, TableError, TableFieldMetadata, TableMetadata, TableMetadataOptions,
         get_table_metadata, run_query,
@@ -1483,7 +1483,7 @@ async fn read_row(
 fn entry_object(table: &str) -> ObjectRef {
     ObjectRef {
         name: table.to_owned(),
-        uri: EditableAdtObjectType::Table.object_uri(table),
+        uri: uri_under(TABLES, table),
     }
 }
 

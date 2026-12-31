@@ -20,7 +20,7 @@ use super::{
     editable_source::{
         AdtEditTargetValidationError, AdtSourceReadError, AdtSourceReadResult, AdtSourceSnapshot,
         EditableAdtObjectType, EditableAdtSourceIdentity, ValidatedAdtEditTarget,
-        read_adt_include_source_for_edit, read_adt_source_for_edit, validate_adt_edit_target,
+        locate_adt_edit_target, read_adt_include_source_for_edit, read_adt_source_for_edit,
     },
     source_check::{
         AdtSourceCheckError, AdtSourceCheckMessage, AdtSourceCheckResult,
@@ -272,12 +272,15 @@ pub async fn activate_adt_source(
     request: &AdtSourceActivationRequest,
     journal: Option<&Journal>,
 ) -> Result<AdtSourceActivationResult, AdtSourceActivationError> {
-    let target = validate_adt_edit_target(
+    let target = locate_adt_edit_target(
+        sap,
         request.object_type,
         &request.name,
+        None,
         policy,
         request.transport.as_deref(),
-    )?;
+    )
+    .await?;
     authorize_object_package(
         sap,
         policy,

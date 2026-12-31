@@ -8,6 +8,8 @@ use super::{
     adt_version::AdtVersion,
     class_include::ClassInclude,
     client::{SapClient, SapClientError},
+    function_group::group_of_part,
+    object_address::{ObjectAddressError, object_uri},
     repository_kind::{AdtObjectType, RepositoryKind, uri_under},
 };
 use crate::reportable_error::{Report, ReportableError};
@@ -32,6 +34,10 @@ pub enum EditableAdtObjectType {
     ServiceDefinition,
     MetadataExtension,
     AccessControl,
+    /// Addressed under its group, which a lookup finds.
+    FunctionModule,
+    /// A program's or a function group's, which a lookup finds.
+    Include,
 }
 
 impl EditableAdtObjectType {
@@ -60,6 +66,8 @@ impl EditableAdtObjectType {
             Self::ServiceDefinition => RepositoryKind::Srvd,
             Self::MetadataExtension => RepositoryKind::Ddlx,
             Self::AccessControl => RepositoryKind::Dcls,
+            Self::FunctionModule => RepositoryKind::Func,
+            Self::Include => RepositoryKind::Incl,
         }
     }
 
@@ -86,23 +94,23 @@ impl EditableAdtObjectType {
             Self::ServiceDefinition => AdtObjectType::SrvdSrv,
             Self::MetadataExtension => AdtObjectType::DdlxEx,
             Self::AccessControl => AdtObjectType::DclsDl,
+            Self::FunctionModule => AdtObjectType::FugrFf,
+            Self::Include => AdtObjectType::ProgI,
         }
     }
 
     /// The ADT collection this object family lives under. Reading appends the
-    /// object name; creation POSTs to the collection itself.
+    /// object name; creation POSTs to the collection itself. `None` for a
+    /// function module and an include, which a lookup places.
     #[must_use]
-    pub const fn collection_path(self) -> &'static str {
-        match self.repository_kind().collection_path() {
-            Some(path) => path,
-            None => unreachable!(),
-        }
+    pub const fn collection_path(self) -> Option<&'static str> {
+        self.repository_kind().collection_path()
     }
 
-    /// The URI of the object named `name`.
+    /// The URI of the object named `name`, where the name alone gives it.
     #[must_use]
-    pub fn object_uri(self, name: &str) -> String {
-        uri_under(self.collection_path(), name)
+    pub fn object_uri(self, name: &str) -> Option<String> {
+        Some(uri_under(self.collection_path()?, name))
     }
 }
 
@@ -121,6 +129,8 @@ impl TryFrom<RepositoryKind> for EditableAdtObjectType {
             RepositoryKind::Srvd => Ok(Self::ServiceDefinition),
             RepositoryKind::Ddlx => Ok(Self::MetadataExtension),
             RepositoryKind::Dcls => Ok(Self::AccessControl),
+            RepositoryKind::Func => Ok(Self::FunctionModule),
+            RepositoryKind::Incl => Ok(Self::Include),
             unsupported => Err(EditableAdtSourceTargetError::UnsupportedObjectType(
                 unsupported.as_str().to_owned(),
             )),
@@ -186,6 +196,16 @@ impl EditableAdtSourceIdentity {
         read_command(self.object_type.as_str(), &self.name, self.include, version)
     }
 
+    /// The name namespace rules apply to. A function group's include is named
+    /// after its group (`LZSAMPLETOP`), so it is the group's name.
+    #[must_use]
+    pub fn namespace_name(&self) -> String {
+        match (self.object_type, group_of_part(&self.object_uri)) {
+            (EditableAdtObjectType::Include, Some(group)) => group,
+            _ => self.name.clone(),
+        }
+    }
+
     /// A planner's refusal, with the read that shows what it was planned against.
     pub(super) fn read_current_source(&self, refused: Report) -> Report {
         let read = self.read_command(AdtVersion::Inactive);
@@ -248,13 +268,29 @@ pub enum EditableAdtSourceTargetError {
         object_type: &'static str,
         include: ClassInclude,
     },
+    #[error("no {object_type} is named {name}")]
+    NotFound {
+        object_type: &'static str,
+        name: String,
+    },
+    #[error("could not look up {object_type} {name}: {message}")]
+    Lookup {
+        object_type: &'static str,
+        name: String,
+        message: String,
+    },
 }
 
 impl ReportableError for EditableAdtSourceTargetError {
     fn report(&self) -> Report {
         match self {
             Self::UnsupportedObjectType(_) => Report::new("unsupported_edit_object_type")
-                .with_hint("Use one of the supported source types: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX, or DCLS."),
+                .with_hint("Use one of the supported source types: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX or DCLS; FUNC and INCL can be changed but not yet created or deleted."),
+            Self::NotFound { object_type, name } => Report::new("object_not_found")
+                .with_hint("Check the name, or search for it.")
+                .with_command(suggested_command::object_search(object_type, name)),
+            Self::Lookup { .. } => Report::new("object_lookup_failed")
+                .with_hint("SAP's repository search failed; retry, or check the profile with `fractal system`."),
             Self::InvalidObjectName(_) => Report::new("invalid_edit_object_name")
                 .with_hint("Use an ABAP object name containing letters, digits, or underscores, optionally in the form /NAMESPACE/NAME."),
             Self::IncludeOnNonClass { .. } => Report::new("edit_include_not_a_class")
@@ -379,6 +415,14 @@ impl ReportableError for AdtSourceReadError {
                 object_type,
                 name,
                 source,
+            } if source.is_not_found() && *object_type == "PROG" => source
+                .report()
+                .with_hint("No program has that name. An include is not a program: if it is one, pass --type INCL.")
+                .with_command(suggested_command::object_search_any(name)),
+            Self::Sap {
+                object_type,
+                name,
+                source,
             } if source.is_not_found() => source
                 .report()
                 .with_command(suggested_command::object_search(object_type, name)),
@@ -414,7 +458,7 @@ pub async fn read_adt_source_for_edit(
     name: &str,
     version: AdtVersion,
 ) -> Result<AdtSourceReadResult, AdtSourceReadError> {
-    let identity = editable_source_identity(object_type, name)?;
+    let identity = locate_source_identity(sap, object_type, name).await?;
     read_adt_source_by_identity(sap, &identity, version).await
 }
 
@@ -442,7 +486,7 @@ pub(super) async fn read_adt_source_by_identity(
     identity: &EditableAdtSourceIdentity,
     version: AdtVersion,
 ) -> Result<AdtSourceReadResult, AdtSourceReadError> {
-    read_adt_source(sap, identity, version, HeaderMap::new()).await
+    read_adt_source(sap, identity, version, HeaderMap::new(), true).await
 }
 
 pub(super) async fn read_adt_source(
@@ -450,13 +494,12 @@ pub(super) async fn read_adt_source(
     identity: &EditableAdtSourceIdentity,
     version: AdtVersion,
     headers: HeaderMap,
+    version_named: bool,
 ) -> Result<AdtSourceReadResult, AdtSourceReadError> {
+    let version_query = [("version", version.as_str())];
+    let query: &[(&str, &str)] = if version_named { &version_query } else { &[] };
     let response_bytes = sap
-        .get_bytes_with_query_and_headers(
-            &identity.source_uri,
-            &[("version", version.as_str())],
-            headers,
-        )
+        .get_bytes_with_query_and_headers(&identity.source_uri, query, headers)
         .await
         .map_err(|source| match identity.include {
             Some(include) if include != ClassInclude::Main && source.is_not_found() => {
@@ -500,24 +543,35 @@ pub(super) fn validate_adt_edit_target(
     policy: &EditPolicy,
     transport: Option<&str>,
 ) -> Result<ValidatedAdtEditTarget, AdtEditTargetValidationError> {
-    validate_adt_include_edit_target(object_type, name, None, policy, transport)
+    let identity = editable_source_identity(object_type, name)
+        .map_err(AdtEditTargetValidationError::InvalidObject)?;
+    validate_identity(identity, policy, transport)
 }
 
-/// [`validate_adt_edit_target`] for one stream of a class.
-pub(super) fn validate_adt_include_edit_target(
+/// [`validate_adt_edit_target`] for any editable type, looking up the URI of
+/// one the name alone does not place, and for one stream of a class.
+pub(super) async fn locate_adt_edit_target(
+    sap: &SapClient,
     object_type: EditableAdtObjectType,
     name: &str,
     include: Option<ClassInclude>,
     policy: &EditPolicy,
     transport: Option<&str>,
 ) -> Result<ValidatedAdtEditTarget, AdtEditTargetValidationError> {
-    let identity = include
-        .map_or_else(
-            || editable_source_identity(object_type, name),
-            |include| editable_include_identity(object_type, name, include),
-        )
-        .map_err(AdtEditTargetValidationError::InvalidObject)?;
-    validate_customer_namespace(&identity.name, &policy.customer_namespaces)?;
+    let identity = match include {
+        Some(include) => editable_include_identity(object_type, name, include),
+        None => locate_source_identity(sap, object_type, name).await,
+    }
+    .map_err(AdtEditTargetValidationError::InvalidObject)?;
+    validate_identity(identity, policy, transport)
+}
+
+fn validate_identity(
+    identity: EditableAdtSourceIdentity,
+    policy: &EditPolicy,
+    transport: Option<&str>,
+) -> Result<ValidatedAdtEditTarget, AdtEditTargetValidationError> {
+    validate_customer_namespace(&identity.namespace_name(), &policy.customer_namespaces)?;
     let transport = canonicalize_transport_request(transport)?;
     Ok(ValidatedAdtEditTarget {
         identity,
@@ -526,12 +580,16 @@ pub(super) fn validate_adt_include_edit_target(
     })
 }
 
+/// The identity of an object whose name alone gives its URI. A function
+/// module or an include is refused: [`locate_source_identity`] finds those.
 pub(super) fn editable_source_identity(
     object_type: EditableAdtObjectType,
     name: &str,
 ) -> Result<EditableAdtSourceIdentity, EditableAdtSourceTargetError> {
     let name = validate_object_name(name)?;
-    let object_uri = object_type.object_uri(&name);
+    let object_uri = object_type.object_uri(&name).ok_or_else(|| {
+        EditableAdtSourceTargetError::UnsupportedObjectType(object_type.as_str().to_owned())
+    })?;
     let source_uri = format!("{object_uri}{SOURCE_SUFFIX}");
     let include = (object_type == EditableAdtObjectType::Class).then_some(ClassInclude::Main);
     Ok(EditableAdtSourceIdentity {
@@ -540,6 +598,63 @@ pub(super) fn editable_source_identity(
         object_uri,
         source_uri,
         include,
+    })
+}
+
+/// The identity of any editable object, looking up the URI of a function
+/// module (in its group) or an include (a program's or a group's).
+///
+/// # Errors
+///
+/// Returns [`EditableAdtSourceTargetError`] for an invalid name, a name no
+/// object has, or a failed lookup.
+pub async fn locate_source_identity(
+    sap: &SapClient,
+    object_type: EditableAdtObjectType,
+    name: &str,
+) -> Result<EditableAdtSourceIdentity, EditableAdtSourceTargetError> {
+    if object_type.collection_path().is_some() {
+        return editable_source_identity(object_type, name);
+    }
+    let name = validate_object_name(name)?;
+    let object_uri = object_uri(sap, &format!("{}:{name}", object_type.as_str()))
+        .await
+        .map_err(|error| match error {
+            ObjectAddressError::NotFound { .. } => EditableAdtSourceTargetError::NotFound {
+                object_type: object_type.as_str(),
+                name: name.clone(),
+            },
+            other => EditableAdtSourceTargetError::Lookup {
+                object_type: object_type.as_str(),
+                name: name.clone(),
+                message: other.to_string(),
+            },
+        })?;
+    Ok(EditableAdtSourceIdentity {
+        object_type,
+        source_uri: format!("{object_uri}{SOURCE_SUFFIX}"),
+        object_uri,
+        name,
+        include: None,
+    })
+}
+
+/// The identity of an object the journal recorded, at the URI it recorded
+/// for one the name alone does not place.
+pub(super) fn recorded_source_identity(
+    object_type: EditableAdtObjectType,
+    name: &str,
+    uri: &str,
+) -> Result<EditableAdtSourceIdentity, EditableAdtSourceTargetError> {
+    if object_type.collection_path().is_some() {
+        return editable_source_identity(object_type, name);
+    }
+    Ok(EditableAdtSourceIdentity {
+        object_type,
+        name: validate_object_name(name)?,
+        object_uri: uri.to_owned(),
+        source_uri: format!("{uri}{SOURCE_SUFFIX}"),
+        include: None,
     })
 }
 
@@ -627,6 +742,51 @@ pub(super) fn validate_object_name(name: &str) -> Result<String, EditableAdtSour
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_group_include_answers_to_its_groups_namespace() {
+        let identity = |object_type, name: &str, uri: &str| EditableAdtSourceIdentity {
+            object_type,
+            name: name.to_owned(),
+            object_uri: uri.to_owned(),
+            source_uri: format!("{uri}{SOURCE_SUFFIX}"),
+            include: None,
+        };
+        let namespaces = ["Z*".to_owned()];
+        let include = identity(
+            EditableAdtObjectType::Include,
+            "LZSAMPLETOP",
+            "/sap/bc/adt/functions/groups/zsample/includes/lzsampletop",
+        );
+        assert_eq!(include.namespace_name(), "ZSAMPLE");
+        assert!(validate_customer_namespace(&include.namespace_name(), &namespaces).is_ok());
+        let standard = identity(
+            EditableAdtObjectType::Include,
+            "LSECHTOP",
+            "/sap/bc/adt/functions/groups/sech/includes/lsechtop",
+        );
+        assert!(validate_customer_namespace(&standard.namespace_name(), &namespaces).is_err());
+        let program_include = identity(
+            EditableAdtObjectType::Include,
+            "ZSAMPLE_TOP",
+            "/sap/bc/adt/programs/includes/zsample_top",
+        );
+        assert_eq!(program_include.namespace_name(), "ZSAMPLE_TOP");
+    }
+
+    #[test]
+    fn a_function_module_and_an_include_need_a_lookup() {
+        for object_type in [
+            EditableAdtObjectType::FunctionModule,
+            EditableAdtObjectType::Include,
+        ] {
+            assert_eq!(object_type.collection_path(), None);
+            assert!(matches!(
+                editable_source_identity(object_type, "ZSAMPLE"),
+                Err(EditableAdtSourceTargetError::UnsupportedObjectType(_))
+            ));
+        }
+    }
+
     /// Each type's subtype code must belong to that type's own kind.
     ///
     /// A missing code fails to compile; a code pointing at the *wrong* type
@@ -674,7 +834,7 @@ mod tests {
         ];
 
         for (object_type, expected) in cases {
-            assert_eq!(object_type.collection_path(), expected);
+            assert_eq!(object_type.collection_path(), Some(expected));
         }
     }
 

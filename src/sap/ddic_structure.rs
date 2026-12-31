@@ -31,9 +31,10 @@ use super::{
     adt_version::AdtVersion,
     client::{SapClient, SapClientError},
     ddic_fields::{DdicField, DdicFieldsError, DdicTableClass, read_field_list},
-    editable_source::{EditableAdtObjectType, validate_object_name},
+    editable_source::validate_object_name,
     find_child, find_non_empty_attribute,
     metadata_document::declared_version,
+    repository_kind::{STRUCTURES, uri_under},
     table::{QueryOptions, run_query},
 };
 use crate::reportable_error::{Report, ReportableError};
@@ -166,7 +167,7 @@ async fn read_document_header(
     name: &str,
     version: AdtVersion,
 ) -> Result<Header, DdicStructureError> {
-    let uri = EditableAdtObjectType::Structure.object_uri(name);
+    let uri = uri_under(STRUCTURES, name);
     let xml = sap
         .get_text_with_query(&uri, &[("version", version.as_str())])
         .await?;

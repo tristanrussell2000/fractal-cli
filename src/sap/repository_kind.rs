@@ -43,7 +43,9 @@ pub enum AdtObjectType {
     DdlxEx,
     FugrF,
     FugrFf,
+    FugrI,
     ProgP,
+    ProgI,
     EnhoXhh,
     EnhoXhb,
     EnhsXs,
@@ -76,7 +78,9 @@ impl AdtObjectType {
             "DDLX/EX" => Self::DdlxEx,
             "FUGR/F" => Self::FugrF,
             "FUGR/FF" => Self::FugrFf,
+            "FUGR/I" => Self::FugrI,
             "PROG/P" => Self::ProgP,
+            "PROG/I" => Self::ProgI,
             "ENHO/XHH" => Self::EnhoXhh,
             "ENHO/XHB" => Self::EnhoXhb,
             "ENHS/XS" => Self::EnhsXs,
@@ -109,7 +113,9 @@ impl AdtObjectType {
             Self::DdlxEx => "DDLX/EX",
             Self::FugrF => "FUGR/F",
             Self::FugrFf => "FUGR/FF",
+            Self::FugrI => "FUGR/I",
             Self::ProgP => "PROG/P",
+            Self::ProgI => "PROG/I",
             Self::EnhoXhh => "ENHO/XHH",
             Self::EnhoXhb => "ENHO/XHB",
             Self::EnhsXs => "ENHS/XS",
@@ -146,6 +152,9 @@ impl AdtObjectType {
             // their contents as though they were one thing.
             Self::FugrFf => RepositoryKind::Func,
             Self::ProgP => RepositoryKind::Prog,
+            // A program's include and a function group's are both INCL: what
+            // tells them apart is where they live, which resolution finds.
+            Self::ProgI | Self::FugrI => RepositoryKind::Incl,
             Self::EnhoXhh | Self::EnhoXhb => RepositoryKind::Enho,
             Self::EnhsXs | Self::EnhsXsb | Self::EnhsXsd | Self::EnhsXb => RepositoryKind::Enhs,
             Self::DevcK => RepositoryKind::Devc,
@@ -179,11 +188,18 @@ pub enum RepositoryKind {
     Fugr,
     Func,
     Prog,
+    Incl,
     Enho,
     Enhs,
     Devc,
     Other,
 }
+
+/// Collections whose URI plus a name is the object's URI, for code that builds
+/// one of these kinds' URIs directly.
+pub const CLASSES: &str = RepositoryKind::Clas.collection_path().unwrap();
+pub const TABLES: &str = RepositoryKind::Tabl.collection_path().unwrap();
+pub const STRUCTURES: &str = RepositoryKind::Stru.collection_path().unwrap();
 
 /// The URI of the object named `name` in an ADT collection. A namespace's
 /// slashes and a local package's `$` are encoded so the name stays one path
@@ -236,6 +252,7 @@ impl RepositoryKind {
             Self::Fugr => "FUGR",
             Self::Func => "FUNC",
             Self::Prog => "PROG",
+            Self::Incl => "INCL",
             Self::Enho => "ENHO",
             Self::Enhs => "ENHS",
             Self::Devc => "DEVC",
@@ -245,7 +262,8 @@ impl RepositoryKind {
 
     /// The ADT collection whose URI plus the object name is the object's URI.
     /// `None` where the name alone does not place the object: a function
-    /// module's group is in its URI, and an enhancement's subtype.
+    /// module's group is in its URI, an include may be a program's or a
+    /// function group's, and an enhancement's subtype.
     #[must_use]
     pub const fn collection_path(self) -> Option<&'static str> {
         Some(match self {
@@ -267,7 +285,9 @@ impl RepositoryKind {
             // Not under `ddic/`, unlike its DDIC neighbours.
             Self::Msag => "/sap/bc/adt/messageclass",
             Self::Devc => "/sap/bc/adt/packages",
-            Self::View | Self::Func | Self::Enho | Self::Enhs | Self::Other => return None,
+            Self::View | Self::Func | Self::Incl | Self::Enho | Self::Enhs | Self::Other => {
+                return None;
+            }
         })
     }
 
@@ -288,6 +308,9 @@ impl RepositoryKind {
             Self::Stru => "TABL/DS",
             Self::Fugr => "FUGR/F",
             Self::Func => "FUGR/FF",
+            // A function group's includes are not in the search; resolution
+            // finds them by their name instead.
+            Self::Incl => "PROG/I",
             Self::Devc => "DEVC/K",
             Self::Other => return None,
             kind => kind.as_str(),
@@ -295,7 +318,7 @@ impl RepositoryKind {
     }
 
     /// Every known kind, in the same order as [`Self::as_str`].
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Clas,
         Self::Intf,
         Self::Tabl,
@@ -314,6 +337,7 @@ impl RepositoryKind {
         Self::Fugr,
         Self::Func,
         Self::Prog,
+        Self::Incl,
         Self::Enho,
         Self::Enhs,
         Self::Devc,
@@ -348,6 +372,9 @@ impl RepositoryKind {
             Self::Fugr => "Function group — a container of function modules",
             Self::Func => "Function module — one callable routine inside a function group",
             Self::Prog => "Program — a classic ABAP report or executable program",
+            Self::Incl => {
+                "Include — source included by a program or a function group (L<group>TOP, F01, …)"
+            }
             Self::Enho => {
                 "Enhancement implementation — an implementation of an enhancement spot or BAdI"
             }
@@ -399,8 +426,15 @@ mod tests {
             RepositoryKind::parse("DEVC/K").unwrap(),
             RepositoryKind::Devc
         );
-        // An include is not a program, and no guess is made.
-        assert!(RepositoryKind::parse("PROG/I").is_err());
+        // An include is not a program.
+        assert_eq!(
+            RepositoryKind::parse("PROG/I").unwrap(),
+            RepositoryKind::Incl
+        );
+        assert_eq!(
+            RepositoryKind::parse("FUGR/I").unwrap(),
+            RepositoryKind::Incl
+        );
     }
 
     #[test]

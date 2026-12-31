@@ -75,6 +75,7 @@ impl AtcTarget {
             }
             _ => EditableAdtObjectType::try_from(kind)
                 .ok()
+                .filter(|editable| editable.collection_path().is_some())
                 .map(|editable| {
                     editable_source_identity(editable, &name).map(|identity| identity.object_uri)
                 })

@@ -3,13 +3,16 @@
 //! A URI is used as given, a source suffix dropped. `TYPE:NAME` is built from
 //! the type's collection where it has one. A bare name, or a type whose URI
 //! the name alone does not give (a function module's group), is looked up by
-//! SAP's repository search.
+//! SAP's repository search. The search leaves out a function group's
+//! includes, so an include it does not find is looked for in the group its
+//! name gives.
 
 use thiserror::Error;
 
 use super::{
     adt_object_uri::{ADT_ROOT, SOURCE_SUFFIX},
     client::SapClient,
+    function_group::group_include_uri,
     object_search::{ObjectSearchError, find_by_name},
     repository_kind::{RepositoryKind, RepositoryKindParseError},
 };
@@ -91,6 +94,13 @@ pub async fn object_uri(sap: &SapClient, address: &str) -> Result<String, Object
                 source,
             })?;
     match hits.as_slice() {
+        [] if kind.is_none_or(|kind| kind == RepositoryKind::Incl) => group_include(sap, name)
+            .await
+            .ok_or_else(|| ObjectAddressError::NotFound {
+                address: address.to_owned(),
+                name: name.to_ascii_uppercase(),
+                kind,
+            }),
         [] => Err(ObjectAddressError::NotFound {
             address: address.to_owned(),
             name: name.to_ascii_uppercase(),
@@ -105,6 +115,13 @@ pub async fn object_uri(sap: &SapClient, address: &str) -> Result<String, Object
                 .collect(),
         }),
     }
+}
+
+/// The URI of the function group include `name`, where the group its name
+/// gives has one by that name.
+async fn group_include(sap: &SapClient, name: &str) -> Option<String> {
+    let uri = group_include_uri(name)?;
+    sap.get_text(&uri).await.ok().map(|_| uri)
 }
 
 /// Splits `TYPE:NAME` at the first colon. A namespaced name keeps its slashes.

@@ -19,6 +19,7 @@ pub mod edit_session;
 pub mod editable_source;
 pub mod exec_class;
 pub mod executor_lock;
+pub mod function_group;
 pub mod group_activation;
 mod inactive_source_save;
 pub mod message_class;

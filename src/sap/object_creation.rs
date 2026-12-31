@@ -23,7 +23,7 @@ use super::{
     client::{SapClient, SapClientError},
     editable_source::{
         AdtEditTargetValidationError, EditableAdtObjectType, EditableAdtSourceIdentity,
-        validate_adt_edit_target,
+        EditableAdtSourceTargetError, validate_adt_edit_target,
     },
     metadata_object::MetadataObjectWriteError,
 };
@@ -215,8 +215,19 @@ pub async fn create_adt_object(
         return Err(AdtObjectCreationError::BlankDescription);
     }
 
-    let (media_type, body) = creation_payload(&identity, &package, description);
-    let collection_path = identity.object_type.collection_path();
+    let unsupported = || {
+        AdtEditTargetValidationError::InvalidObject(
+            EditableAdtSourceTargetError::UnsupportedObjectType(
+                identity.object_type.as_str().to_owned(),
+            ),
+        )
+    };
+    let collection_path = identity
+        .object_type
+        .collection_path()
+        .ok_or_else(unsupported)?;
+    let (media_type, body) =
+        creation_payload(&identity, &package, description).ok_or_else(unsupported)?;
 
     create_validated_adt_object(
         sap,
@@ -354,16 +365,18 @@ fn blue_source_payload(name: &str, package: &str, description: &str, object_code
     )
 }
 
+/// The media type and body that create the object; `None` for a function
+/// module or an include, which are not created yet.
 fn creation_payload(
     identity: &EditableAdtSourceIdentity,
     package: &str,
     description: &str,
-) -> (&'static str, String) {
+) -> Option<(&'static str, String)> {
     let description = xml_escape_attribute(description);
     // One spelling of each subtype code, shared with the search classifier.
     let object_code = identity.object_type.adt_object_type();
     let object_code = object_code.as_str();
-    match identity.object_type {
+    Some(match identity.object_type {
         EditableAdtObjectType::Program => (
             "application/vnd.sap.adt.programs.programs.v2+xml",
             format!(
@@ -459,7 +472,8 @@ fn creation_payload(
                 "",
             ),
         ),
-    }
+        EditableAdtObjectType::FunctionModule | EditableAdtObjectType::Include => return None,
+    })
 }
 
 /// Accepts an ABAP package name, including `$TMP` and slash namespaces.
@@ -503,7 +517,8 @@ mod tests {
             &identity(EditableAdtObjectType::Program, "zsample"),
             "ZPKG",
             "Sample report",
-        );
+        )
+        .unwrap();
 
         assert_eq!(
             media_type,
@@ -565,7 +580,8 @@ mod tests {
             &identity(EditableAdtObjectType::Class, "zcl_sample"),
             "ZPKG",
             "Sample class",
-        );
+        )
+        .unwrap();
 
         assert_eq!(media_type, "application/vnd.sap.adt.oo.classes.v2+xml");
         assert!(body.contains("adtcore:name=\"ZCL_SAMPLE\""));
@@ -580,7 +596,8 @@ mod tests {
             &identity(EditableAdtObjectType::Interface, "zif_sample"),
             "ZPKG",
             "Sample interface",
-        );
+        )
+        .unwrap();
 
         assert_eq!(media_type, "application/vnd.sap.adt.oo.interfaces.v2+xml");
         assert!(body.contains("adtcore:name=\"ZIF_SAMPLE\""));
@@ -594,7 +611,8 @@ mod tests {
             &identity(EditableAdtObjectType::DdlSource, "zddl_sample"),
             "ZPKG",
             "Sample CDS view",
-        );
+        )
+        .unwrap();
 
         assert_eq!(media_type, "application/vnd.sap.adt.ddlSource+xml");
         assert!(body.contains("adtcore:name=\"ZDDL_SAMPLE\""));
@@ -607,7 +625,8 @@ mod tests {
             &identity(EditableAdtObjectType::Program, "zsample"),
             "ZPKG",
             r#"Reads "A" & <B>"#,
-        );
+        )
+        .unwrap();
 
         assert!(body.contains("adtcore:description=\"Reads &quot;A&quot; &amp; &lt;B&gt;\""));
     }
@@ -618,7 +637,8 @@ mod tests {
             &identity(EditableAdtObjectType::Table, "ztable"),
             "ZPKG",
             "Sample table",
-        );
+        )
+        .unwrap();
 
         assert_eq!(media_type, "application/vnd.sap.adt.tables.v2+xml");
         assert!(body.contains("adtcore:name=\"ZTABLE\""));
@@ -635,7 +655,8 @@ mod tests {
             &identity(EditableAdtObjectType::Structure, "zstructure"),
             "ZPKG",
             "Sample structure",
-        );
+        )
+        .unwrap();
 
         assert_eq!(media_type, "application/vnd.sap.adt.structures.v2+xml");
         assert!(body.contains("adtcore:name=\"ZSTRUCTURE\""));
@@ -649,12 +670,14 @@ mod tests {
             &identity(EditableAdtObjectType::Table, "zsample"),
             "ZPKG",
             "S",
-        );
+        )
+        .unwrap();
         let (structure_type, structure_body) = creation_payload(
             &identity(EditableAdtObjectType::Structure, "zsample"),
             "ZPKG",
             "S",
-        );
+        )
+        .unwrap();
 
         assert_ne!(table_type, structure_type);
         // Same envelope: the only difference in the body is the subtype code.
@@ -702,7 +725,7 @@ mod tests {
             ),
         ] {
             let (actual_media_type, body) =
-                creation_payload(&identity(object_type, "zsample"), "ZPKG", "Sample");
+                creation_payload(&identity(object_type, "zsample"), "ZPKG", "Sample").unwrap();
 
             assert_eq!(actual_media_type, media_type, "{}", object_type.as_str());
             assert!(body.contains(root), "{} root: {body}", object_type.as_str());
@@ -724,7 +747,8 @@ mod tests {
             &identity(EditableAdtObjectType::ServiceDefinition, "zsample"),
             "ZPKG",
             "Sample",
-        );
+        )
+        .unwrap();
 
         assert!(body.contains("srvd:srvdSourceType=\"S\""));
     }
@@ -741,7 +765,8 @@ mod tests {
             EditableAdtObjectType::Table,
             EditableAdtObjectType::Structure,
         ] {
-            let (_, body) = creation_payload(&identity(object_type, "zsample"), "ZPKG", "Sample");
+            let (_, body) =
+                creation_payload(&identity(object_type, "zsample"), "ZPKG", "Sample").unwrap();
 
             assert!(
                 !body.contains("srvdSourceType"),

@@ -29,7 +29,7 @@ use super::{
     edit_session::attach_adt_object_to_transport,
     editable_source::{
         AdtSourceSnapshot, EditableAdtObjectType, EditableAdtSourceIdentity,
-        read_adt_source_for_edit, validate_adt_edit_target,
+        locate_adt_edit_target, read_adt_source_for_edit,
     },
     package_authorization::authorize_object_package,
     source_activation::{
@@ -213,9 +213,16 @@ pub async fn activate_adt_sources_together(
     // Every object is validated before anything is read or written.
     let mut targets = Vec::with_capacity(request.objects.len());
     for (object_type, name) in &request.objects {
-        let target =
-            validate_adt_edit_target(*object_type, name, policy, request.transport.as_deref())
-                .map_err(|error| member(name, error.into()))?;
+        let target = locate_adt_edit_target(
+            sap,
+            *object_type,
+            name,
+            None,
+            policy,
+            request.transport.as_deref(),
+        )
+        .await
+        .map_err(|error| member(name, error.into()))?;
         if targets.iter().any(
             |existing: &super::editable_source::ValidatedAdtEditTarget| {
                 existing.identity.object_uri == target.identity.object_uri

@@ -6,7 +6,8 @@ use super::{
     class_include::ClassInclude,
     client::{SapClient, SapClientError},
     editable_source::{
-        AdtSourceReadError, AdtSourceReadResult, EditableAdtSourceIdentity, read_adt_source,
+        AdtSourceReadError, AdtSourceReadResult, EditableAdtObjectType, EditableAdtSourceIdentity,
+        read_adt_source,
     },
     transport_check::{TransportRefusal, explain_refusal, is_transport_refusal},
 };
@@ -498,7 +499,20 @@ pub(super) async fn read_adt_source_in_stateful_session(
     identity: &EditableAdtSourceIdentity,
     version: AdtVersion,
 ) -> Result<AdtSourceReadResult, AdtSourceReadError> {
-    read_adt_source(sap, identity, version, stateful_session_headers()).await
+    // Under its lock, asking for a function module's inactive version when it
+    // has none makes SAP drop the lock, and the next write is refused as "not
+    // locked". Without `version` SAP answers with the inactive version where
+    // there is one and the active otherwise, which is the same answer.
+    let version_named = !(version == AdtVersion::Inactive
+        && identity.object_type == EditableAdtObjectType::FunctionModule);
+    read_adt_source(
+        sap,
+        identity,
+        version,
+        stateful_session_headers(),
+        version_named,
+    )
+    .await
 }
 
 async fn request_adt_object_lock(

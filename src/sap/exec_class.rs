@@ -12,6 +12,7 @@ use super::{
     editable_source::EditableAdtObjectType,
     object_creation::{AdtObjectCreationError, AdtObjectCreationRequest, create_adt_object},
     object_source::{ByteRangeOptions, ObjectSourceError, get_source, resolve_source_target},
+    repository_kind::{CLASSES, uri_under},
     source_activation::{
         AdtSourceActivationError, AdtSourceActivationRequest, activate_adt_source,
     },
@@ -109,7 +110,7 @@ pub async fn run_generated_source(
         allow_temporary_package: true,
     };
 
-    let uri = EditableAdtObjectType::Class.object_uri(&name);
+    let uri = uri_under(CLASSES, &name);
     let write = AdtSourceReplacementRequest {
         object_type: EditableAdtObjectType::Class,
         name: name.clone(),

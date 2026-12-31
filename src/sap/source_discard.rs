@@ -15,7 +15,7 @@ use super::{
     editable_source::{
         AdtEditTargetValidationError, AdtSourceReadError, AdtSourceReadResult, AdtSourceSnapshot,
         EditableAdtObjectType, EditableAdtSourceIdentity, ValidatedAdtEditTarget,
-        validate_adt_edit_target,
+        locate_adt_edit_target,
     },
     source_activation::{
         AdtSourceActivationError, AdtSourceActivationResult, activate_validated_adt_source,
@@ -224,12 +224,15 @@ pub async fn discard_inactive_adt_source(
     policy: &EditPolicy,
     request: &AdtInactiveSourceDiscardRequest,
 ) -> Result<AdtInactiveSourceDiscardResult, AdtInactiveSourceDiscardError> {
-    let target = validate_adt_edit_target(
+    let target = locate_adt_edit_target(
+        sap,
         request.object_type,
         &request.name,
+        None,
         policy,
         request.transport.as_deref(),
-    )?;
+    )
+    .await?;
     authorize_object_package(
         sap,
         policy,
