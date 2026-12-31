@@ -216,6 +216,28 @@ pub mod writes {
         ))
     }
 
+    /// Creates a function module or include in function group `group`.
+    #[must_use]
+    pub fn edit_create_in_group(
+        object_type: &str,
+        name: Option<&str>,
+        group: &str,
+        description: Option<&str>,
+        needs_transport: bool,
+    ) -> String {
+        let name = name.unwrap_or("<name>");
+        let description = description.map_or_else(|| "<description>".to_owned(), shell_word);
+        let transport = if needs_transport {
+            " --transport <request>"
+        } else {
+            ""
+        };
+        finish(&format!(
+            "fractal edit create --type {object_type} --name {name} --group {} --description {description}{transport}",
+            shell_word(group)
+        ))
+    }
+
     /// The start of a create in `request`; the caller adds the object.
     #[must_use]
     pub fn edit_create_in_request(request: &str) -> String {

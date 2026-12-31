@@ -285,7 +285,7 @@ impl ReportableError for EditableAdtSourceTargetError {
     fn report(&self) -> Report {
         match self {
             Self::UnsupportedObjectType(_) => Report::new("unsupported_edit_object_type")
-                .with_hint("Use one of the supported source types: CLAS, INTF, PROG, DDLS, TABL, STRU, BDEF, SRVD, DDLX or DCLS; FUNC and INCL can be changed but not yet created or deleted."),
+                .with_hint("Use one of the supported source types: CLAS, INTF, PROG, FUNC, INCL, DDLS, TABL, STRU, BDEF, SRVD, DDLX or DCLS."),
             Self::NotFound { object_type, name } => Report::new("object_not_found")
                 .with_hint("Check the name, or search for it.")
                 .with_command(suggested_command::object_search(object_type, name)),

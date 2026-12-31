@@ -17,12 +17,15 @@ use crate::{
 };
 use fractal::sap::{
     class_include::ClassInclude,
+    editable_source::EditableAdtObjectType,
+    function_group_lifecycle::{delete_function_group, delete_function_part},
     metadata_object::{delete_metadata_object, preview_metadata_object_deletion},
     object_deletion::{
         AdtObjectDeletionPreview, AdtObjectDeletionRequest, AdtObjectDeletionResult,
         DeletionGuards, delete_adt_object, preview_adt_object_deletion,
     },
     object_family::AdtObjectFamily,
+    repository_kind::RepositoryKind,
 };
 
 // As with the other edit outputs, the flags are the JSON contract: `dry_run`,
@@ -52,6 +55,10 @@ pub struct EditObjectDeleteOutput {
     /// restore needs.
     #[serde(skip_serializing_if = "Option::is_none")]
     journal_entry_incomplete: Option<String>,
+    /// The function group whose main program was activated so that it no
+    /// longer lists a deleted include.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    main_program_activated: Option<String>,
     /// Present when the object is gone but its lock could not be released.
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
@@ -80,6 +87,9 @@ pub async fn object_delete(
     explicit_profile: Option<&str>,
     args: &ObjectDeleteArgs,
 ) -> Result<EditObjectDeleteOutput, Reported> {
+    if RepositoryKind::parse(&args.object_type).is_ok_and(|kind| kind == RepositoryKind::Fugr) {
+        return function_group_delete(explicit_profile, args).await;
+    }
     let object_type = AdtObjectFamily::parse(&args.object_type)?;
     let (profile_name, profile, mut client) = connect(explicit_profile).await?;
     let policy = &profile.edit_policy();
@@ -106,6 +116,16 @@ pub async fn object_delete(
             if args.dry_run {
                 let preview = preview_adt_object_deletion(&mut client, policy, &request).await?;
                 return Ok(map_deletion_preview(profile_name, preview));
+            }
+            if matches!(
+                object_type,
+                EditableAdtObjectType::FunctionModule | EditableAdtObjectType::Include
+            ) {
+                let deleted =
+                    delete_function_part(&mut client, policy, &request, journal.as_ref()).await?;
+                let mut output = map_deletion_result(profile_name, deleted.result);
+                output.main_program_activated = deleted.main_program_activated;
+                return Ok(output);
             }
             let result = delete_adt_object(&mut client, policy, &request, journal.as_ref()).await?;
             Ok(map_deletion_result(profile_name, result))
@@ -136,6 +156,49 @@ pub async fn object_delete(
             Ok(map_deletion_result(profile_name, result))
         }
     }
+}
+
+/// `fractal delete --type FUGR`: a function group, once only its generated
+/// includes are left.
+async fn function_group_delete(
+    explicit_profile: Option<&str>,
+    args: &ObjectDeleteArgs,
+) -> Result<EditObjectDeleteOutput, Reported> {
+    let (profile_name, profile, mut client) = connect(explicit_profile).await?;
+    let result = delete_function_group(
+        &mut client,
+        &profile.edit_policy(),
+        &args.name,
+        args.transport.as_deref(),
+        args.dry_run,
+    )
+    .await?;
+    Ok(EditObjectDeleteOutput {
+        ok: true,
+        profile: profile_name,
+        status: if result.deleted {
+            "deleted_verified"
+        } else {
+            "dry_run_would_delete"
+        }
+        .to_owned(),
+        dry_run: args.dry_run,
+        deleted: result.deleted,
+        forced: false,
+        object: EditObjectIdentityOutput {
+            object_type: "FUGR".to_owned(),
+            name: result.name,
+            object_uri: result.object_uri,
+            source_uri: None,
+            include: None,
+        },
+        transport: result.transport,
+        direct_usages: Vec::new(),
+        staged_by_another: None,
+        journal_entry_incomplete: None,
+        main_program_activated: None,
+        warning: name_still_locked_warning(result.name_still_locked),
+    })
 }
 
 pub fn print_object_delete(result: &EditObjectDeleteOutput, output: OutputFormat) {
@@ -171,6 +234,7 @@ fn map_deletion_preview(
         }),
         // A dry run records nothing, so it has nothing left incomplete.
         journal_entry_incomplete: None,
+        main_program_activated: None,
         warning: None,
     }
 }
@@ -188,6 +252,7 @@ fn map_deletion_result(profile: String, result: AdtObjectDeletionResult) -> Edit
         direct_usages: result.direct_usages,
         staged_by_another: None,
         journal_entry_incomplete: result.journal_entry_incomplete,
+        main_program_activated: None,
         warning: name_still_locked_warning(result.name_still_locked),
     }
 }
@@ -224,6 +289,12 @@ fn render_object_delete_readable(result: &EditObjectDeleteOutput) -> String {
         );
     } else {
         let _ = writeln!(output, "status: deleted and verified gone");
+        if let Some(group) = &result.main_program_activated {
+            let _ = writeln!(
+                output,
+                "group: {group}'s main program activated, so it no longer includes it"
+            );
+        }
         if result.forced {
             let _ = writeln!(output, "forced: references were overridden");
         }

@@ -176,7 +176,7 @@ impl ReportableError for AdtObjectCreationError {
 /// "already exist" is the substring common to all three, which also covers
 /// both "already exists" and "does already exist". Matching more narrowly
 /// would classify only the family it was written against.
-fn reports_an_existing_object(error: &SapClientError) -> bool {
+pub(super) fn reports_an_existing_object(error: &SapClientError) -> bool {
     matches!(
         error,
         SapClientError::Http { message, .. }
@@ -366,7 +366,7 @@ fn blue_source_payload(name: &str, package: &str, description: &str, object_code
 }
 
 /// The media type and body that create the object; `None` for a function
-/// module or an include, which are not created yet.
+/// module or an include, which `function_group_lifecycle` creates.
 fn creation_payload(
     identity: &EditableAdtSourceIdentity,
     package: &str,
@@ -493,7 +493,7 @@ pub(super) fn validate_package_name(package: &str) -> Result<String, AdtObjectCr
     }
 }
 
-fn xml_escape_attribute(value: &str) -> String {
+pub(super) fn xml_escape_attribute(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")

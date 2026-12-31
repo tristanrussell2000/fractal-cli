@@ -279,7 +279,11 @@ works for metadata objects too (`DTEL`, `DOMA`, `TTYP`, `MSAG`, `SRVB`), where t
 check and success is proved by reading the document back as active. Function modules (`FUNC`) and
 includes (`INCL`) are edited like any source: a module's source carries its signature, and each
 module and include locks and activates on its own. A function group's include falls under its
-group's namespace and package. `fractal delete` refuses when other objects still reference the
+group's namespace and package. `edit create --type FUNC --group ZSAMPLE` creates a module in a
+group, and `--type INCL --group ZSAMPLE` a group's include (named `LZSAMPLE` and three more
+characters); creating or deleting a group's include activates the group's main program, which lists
+its includes. `fractal delete --type FUGR` deletes a group only once its modules and includes are
+gone, since SAP would take them with it. `fractal delete` refuses when other objects still reference the
 target unless `--force` is given, and when another user has unactivated work on it unless
 `--delete-staged` is given: that work goes with the object, and the journal does not keep it.
 

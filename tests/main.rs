@@ -49,6 +49,8 @@ mod edit_replace;
 mod edit_source;
 #[path = "main/error_reporting.rs"]
 mod error_reporting;
+#[path = "main/function_group_lifecycle.rs"]
+mod function_group_lifecycle;
 #[path = "main/group_activation.rs"]
 mod group_activation;
 #[path = "main/message_undo.rs"]

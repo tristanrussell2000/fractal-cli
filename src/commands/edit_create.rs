@@ -13,12 +13,17 @@ use crate::{
 };
 use fractal::reportable_error::{Report, ReportableError};
 use fractal::sap::{
+    editable_source::EditableAdtObjectType,
+    function_group_lifecycle::{
+        GroupCreated, GroupCreation, PartCreation, create_function_group, create_function_part,
+    },
     metadata_object::{
         MetadataObjectCreationRequest, ServiceBindingSpec, ServiceBindingType,
         create_metadata_object,
     },
     object_creation::{AdtObjectCreationRequest, AdtObjectCreationResult, create_adt_object},
     object_family::AdtObjectFamily,
+    repository_kind::RepositoryKind,
 };
 use fractal::suggested_command::{self, writes};
 
@@ -32,7 +37,7 @@ pub struct EditObjectCreateOutput {
     profile: String,
     status: String,
     created: bool,
-    /// Always false: creation registers an inactive shell and never activates.
+    /// False except for a function group, which SAP creates active.
     activated: bool,
     /// Always false: source is written separately by `fractal edit set`.
     wrote_source: bool,
@@ -42,6 +47,10 @@ pub struct EditObjectCreateOutput {
     description: String,
     transport: Option<String>,
     next_step: String,
+    /// The function group whose main program was activated so that it lists
+    /// a new include. The include itself is still inactive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    main_program_activated: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
 }
@@ -56,18 +65,65 @@ pub async fn edit_object_create(
 ) -> Result<EditObjectCreateOutput, Reported> {
     // Resolved before connecting: an unknown type is not worth a round trip,
     // and the two families validate their names differently.
+    if RepositoryKind::parse(&args.object_type).is_ok_and(|kind| kind == RepositoryKind::Fugr) {
+        let package = args
+            .package
+            .clone()
+            .ok_or(CreateArgumentsError::GroupOfGroup)?;
+        let (profile_name, profile, mut client) = connect(explicit_profile).await?;
+        let created = create_function_group(
+            &mut client,
+            &profile.edit_policy(),
+            &GroupCreation {
+                name: args.name.clone(),
+                package,
+                description: args.description.clone(),
+                transport: args.transport.clone(),
+            },
+        )
+        .await?;
+        return Ok(map_group_creation(profile_name, created));
+    }
     let object_type = AdtObjectFamily::parse(&args.object_type)?;
+    let function_part = matches!(
+        object_type,
+        AdtObjectFamily::Source(
+            EditableAdtObjectType::FunctionModule | EditableAdtObjectType::Include
+        )
+    );
+    if args.group.is_some() && !function_part {
+        return Err(CreateArgumentsError::GroupNotTaken.into());
+    }
     let (profile_name, profile, mut client) = connect(explicit_profile).await?;
 
     let result = match object_type {
+        AdtObjectFamily::Source(object_type) if function_part => {
+            let created = create_function_part(
+                &mut client,
+                &profile.edit_policy(),
+                &PartCreation {
+                    object_type,
+                    name: args.name.clone(),
+                    group: args.group.clone(),
+                    package: args.package.clone(),
+                    description: args.description.clone(),
+                    transport: args.transport.clone(),
+                },
+            )
+            .await?;
+            let mut output = map_object_creation_result(profile_name, created.result);
+            output.main_program_activated = created.main_program_activated;
+            return Ok(output);
+        }
         AdtObjectFamily::Source(object_type) => {
+            let package = package(args)?;
             create_adt_object(
                 &mut client,
                 &profile.edit_policy(),
                 &AdtObjectCreationRequest {
                     object_type,
                     name: args.name.clone(),
-                    package: args.package.clone(),
+                    package,
                     description: args.description.clone(),
                     transport: args.transport.clone(),
                 },
@@ -76,13 +132,14 @@ pub async fn edit_object_create(
         }
         AdtObjectFamily::Metadata(object_type) => {
             let binding = binding_spec(args)?;
+            let package = package(args)?;
             create_metadata_object(
                 &mut client,
                 &profile.edit_policy(),
                 &MetadataObjectCreationRequest {
                     object_type,
                     name: args.name.clone(),
-                    package: args.package.clone(),
+                    package,
                     description: args.description.clone(),
                     transport: args.transport.clone(),
                     binding,
@@ -92,6 +149,62 @@ pub async fn edit_object_create(
         }
     };
     Ok(map_object_creation_result(profile_name, result))
+}
+
+fn package(args: &EditObjectCreateArgs) -> Result<String, Reported> {
+    args.package
+        .clone()
+        .ok_or_else(|| CreateArgumentsError::GroupNotTaken.into())
+}
+
+/// `--group` given where it does not apply.
+#[derive(Debug, thiserror::Error)]
+enum CreateArgumentsError {
+    #[error("only a function module or an include is created in a function group")]
+    GroupNotTaken,
+    #[error("a function group is created in a package, not in a group")]
+    GroupOfGroup,
+}
+
+impl ReportableError for CreateArgumentsError {
+    fn report(&self) -> Report {
+        match self {
+            Self::GroupNotTaken => Report::new("group_not_taken")
+                .with_hint("Pass --package instead of --group: only FUNC and INCL are created in a function group."),
+            Self::GroupOfGroup => Report::new("group_not_taken")
+                .with_hint("Pass --package: a function group is created in a package."),
+        }
+    }
+}
+
+fn map_group_creation(profile: String, created: GroupCreated) -> EditObjectCreateOutput {
+    EditObjectCreateOutput {
+        ok: true,
+        profile,
+        status: "created_active".to_owned(),
+        created: true,
+        activated: true,
+        wrote_source: false,
+        next_step: writes::edit_create_in_group(
+            "FUNC",
+            None,
+            &created.name,
+            None,
+            created.transport.is_some(),
+        ),
+        object: EditObjectIdentityOutput {
+            object_type: "FUGR".to_owned(),
+            name: created.name,
+            object_uri: created.object_uri,
+            source_uri: None,
+            include: None,
+        },
+        package: created.package,
+        description: created.description,
+        transport: created.transport,
+        main_program_activated: None,
+        warning: None,
+    }
 }
 
 /// Reads the two arguments only a service binding uses.
@@ -165,6 +278,7 @@ fn map_object_creation_result(
         description: result.description,
         transport: result.transport,
         next_step,
+        main_program_activated: None,
         warning: still_locked_warning(result.still_locked),
     }
 }
@@ -182,7 +296,17 @@ fn render_object_create_readable(result: &EditObjectCreateOutput) -> String {
     if let Some(transport) = &result.transport {
         let _ = writeln!(output, "transport: {transport}");
     }
-    let _ = writeln!(output, "status: created, inactive, no source written");
+    if result.activated {
+        let _ = writeln!(output, "status: created, active");
+    } else {
+        let _ = writeln!(output, "status: created, inactive, no source written");
+    }
+    if let Some(group) = &result.main_program_activated {
+        let _ = writeln!(
+            output,
+            "group: {group}'s main program activated, so it includes the new include"
+        );
+    }
     if let Some(warning) = &result.warning {
         let _ = writeln!(output, "warning: {warning}");
     }
@@ -231,7 +355,7 @@ mod tests {
 
         assert_eq!(args.object_type, "PROG");
         assert_eq!(args.name, "ZSAMPLE");
-        assert_eq!(args.package, "ZPKG");
+        assert_eq!(args.package.as_deref(), Some("ZPKG"));
         assert_eq!(args.description, "Sample report");
         assert_eq!(args.transport.as_deref(), Some("AB1K900575"));
     }
@@ -285,7 +409,7 @@ mod tests {
             .unwrap(),
         );
 
-        assert_eq!(args.package, "$TMP");
+        assert_eq!(args.package.as_deref(), Some("$TMP"));
         assert_eq!(args.transport, None);
     }
 

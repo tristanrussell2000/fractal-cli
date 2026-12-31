@@ -1196,6 +1196,7 @@ pub struct TransportFindArgs {
 #[derive(Debug, Subcommand)]
 pub enum EditCommand {
     /// Create an empty object shell. Fill it with `edit set`; does not activate.
+    /// A function group is the exception: SAP creates it active.
     Create(EditObjectCreateArgs),
     /// Read complete source and revision metadata for a future edit.
     ///
@@ -1246,15 +1247,22 @@ pub enum EditCommand {
 
 #[derive(Debug, Args)]
 pub struct EditObjectCreateArgs {
-    /// Object type to create: a source type (PROG, CLAS, INTF, DDLS, TABL, STRU, BDEF, SRVD, DDLX, DCLS) or a metadata type (DTEL, DOMA, TTYP, MSAG).
+    /// Object type to create: a source type (PROG, CLAS, INTF, DDLS, TABL, STRU, BDEF, SRVD, DDLX, DCLS), a function group, module or include (FUGR, FUNC, INCL) or a metadata type (DTEL, DOMA, TTYP, MSAG).
     #[arg(long = "type")]
     pub(crate) object_type: String,
     /// Object name, which must be inside a configured customer namespace.
     #[arg(long)]
     pub(crate) name: String,
-    /// Package the object is created in. Use $TMP for a local object.
-    #[arg(long)]
-    pub(crate) package: String,
+    /// Package the object is created in. Use $TMP for a local object. Not for
+    /// a function module or a group's include, which go in their group's.
+    #[arg(long, required_unless_present = "group")]
+    pub(crate) package: Option<String>,
+    /// Function group a FUNC or INCL is created in. A group's include is named
+    /// L, the group's name, and three more characters, such as LZSAMPLEF01;
+    /// creating or deleting one activates the group's main program, which
+    /// lists the group's includes.
+    #[arg(long, conflicts_with = "package")]
+    pub(crate) group: Option<String>,
     /// Short description SAP stores as the object's text.
     #[arg(long)]
     pub(crate) description: String,
@@ -1275,6 +1283,8 @@ pub struct EditObjectCreateArgs {
 #[derive(Debug, Args)]
 pub struct ObjectDeleteArgs {
     /// Object type to delete. DEVC deletes a package, and only an empty one.
+    /// FUGR deletes a function group, and only one left with nothing but its
+    /// generated TOP and UXX includes.
     #[arg(long = "type")]
     pub(crate) object_type: String,
     /// Object name, which must be inside a configured customer namespace.

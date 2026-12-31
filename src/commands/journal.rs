@@ -27,6 +27,7 @@ use fractal::journal::paths;
 use fractal::journal::retention::{PruneOutcome, RetentionPolicy, entry_stores, run_retention};
 use fractal::journal::store::EntryStore;
 use fractal::sap::class_include::ClassInclude;
+use fractal::sap::function_group::group_of_part;
 use fractal::sap::object_family::AdtObjectFamily;
 use fractal::sap::repository_kind::RepositoryKind;
 use fractal::suggested_command::writes;
@@ -315,12 +316,25 @@ fn restore_recipe(entry: &JournalEntry, blobs: &BlobStore) -> Option<RestoreReci
 
     // Unknown fields are named as unknown rather than guessed: a create against
     // the wrong package is a new object in the wrong place.
-    let create = writes::edit_create(
-        object_type,
-        name,
-        package.as_deref(),
-        description.as_deref(),
-        entry.transport.is_some(),
+    let create = group_of_part(object.uri()).map_or_else(
+        || {
+            writes::edit_create(
+                object_type,
+                name,
+                package.as_deref(),
+                description.as_deref(),
+                entry.transport.is_some(),
+            )
+        },
+        |group| {
+            writes::edit_create_in_group(
+                object_type,
+                Some(name),
+                &group,
+                description.as_deref(),
+                entry.transport.is_some(),
+            )
+        },
     );
     let write = content.as_ref().map_or_else(
         || "the content is no longer in the journal, so there is nothing to write back".to_owned(),
@@ -792,6 +806,32 @@ mod tests {
             "{:?}",
             recipe.warnings
         );
+    }
+
+    #[test]
+    fn a_deleted_function_module_is_recreated_in_its_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobStore::new(dir.path().join("blobs"));
+        let sha256 = blobs.put("FUNCTION z_sample_read.\nENDFUNCTION.").unwrap();
+        let entry = with_record(EntryRecord::Delete {
+            object: RecordedObject::for_family(
+                AdtObjectFamily::parse("FUNC").unwrap(),
+                "Z_SAMPLE_READ".to_owned(),
+                "/sap/bc/adt/functions/groups/zsample/fmodules/z_sample_read".to_owned(),
+                |_| ContentRef::Sha256(sha256.clone()),
+            ),
+            package: Some("ZPKG".to_owned()),
+            description: Some("Sample".to_owned()),
+        });
+
+        let recipe = restore_recipe(&entry, &blobs).unwrap();
+
+        assert!(
+            recipe.steps[0].contains("--type FUNC --name Z_SAMPLE_READ --group ZSAMPLE"),
+            "{}",
+            recipe.steps[0]
+        );
+        assert!(!recipe.steps[0].contains("--package"));
     }
 
     #[test]

@@ -9,7 +9,16 @@
   module is found in its group by name. `INCL` is a new type for both a program's includes and a
   function group's (`LZSAMPLETOP`, `F01`, …); the namespace and package rules apply to a group's
   include through its group. Each module and include locks and activates on its own, so two people
-  can work in one group. Creating and deleting them is not there yet.
+  can work in one group.
+- **Function groups, modules and includes can be created and deleted.** `edit create --type FUGR`
+  creates a group, which SAP creates active. `--type FUNC --group <group>` creates a module in its
+  group's package, and `--type INCL` creates a group's include with `--group` or a program's with
+  `--package`. `fractal delete` takes all three. Creating or deleting a group's include also
+  activates the group's main program, which lists its includes, and is refused while another user
+  has that program staged. A group is deleted only once nothing but its generated TOP and UXX is
+  left in it and TOP declares nothing, because SAP deletes a group with everything in it, other
+  users' unactivated work included. A deleted module's restore recipe in `journal show` names its
+  group.
 - **`fractal object outline FUGR:<group>` lists a group's function modules and includes**, each
   named the way `object source FUNC:` or `INCL:` reads it.
 - **`object grep` reads function groups and includes**: a group is searched as all its modules and
@@ -24,6 +33,8 @@
 ### Fixed
 
 - `object definition` read the wrong source for a definition in a function group's include.
+- `fractal delete` no longer counts an object's own container as a reference to it: a group's main
+  program lists each of its includes, and SAP drops that line itself.
 
 ## 0.20.0
 

@@ -29,7 +29,7 @@ use super::{
     },
     editable_source::{
         AdtEditTargetValidationError, AdtSourceReadError, EditableAdtObjectType,
-        read_adt_include_source_for_edit, read_adt_source_for_edit, validate_adt_edit_target,
+        locate_adt_edit_target, read_adt_include_source_for_edit, read_adt_source_for_edit,
     },
     find_non_empty_attribute,
     metadata_document::strip_navigation_links,
@@ -70,7 +70,7 @@ pub struct DeletionGuards {
 }
 
 impl AdtObjectDeletionRequest {
-    fn guards(&self) -> DeletionGuards {
+    pub(super) fn guards(&self) -> DeletionGuards {
         DeletionGuards {
             force: self.force,
             staged_edits: self.staged_edits.clone(),
@@ -291,12 +291,15 @@ pub async fn preview_adt_object_deletion(
     policy: &EditPolicy,
     request: &AdtObjectDeletionRequest,
 ) -> Result<AdtObjectDeletionPreview, AdtObjectDeletionError> {
-    let target = validate_adt_edit_target(
+    let target = locate_adt_edit_target(
+        sap,
         request.object_type,
         &request.name,
+        None,
         policy,
         request.transport.as_deref(),
-    )?;
+    )
+    .await?;
     preview_validated_deletion(
         sap,
         policy,
@@ -365,12 +368,15 @@ pub async fn delete_adt_object(
     request: &AdtObjectDeletionRequest,
     journal: Option<&Journal>,
 ) -> Result<AdtObjectDeletionResult, AdtObjectDeletionError> {
-    let target = validate_adt_edit_target(
+    let target = locate_adt_edit_target(
+        sap,
         request.object_type,
         &request.name,
+        None,
         policy,
         request.transport.as_deref(),
-    )?;
+    )
+    .await?;
     delete_validated_adt_object(
         sap,
         policy,
@@ -633,6 +639,14 @@ fn describe(metadata: &str) -> (Option<String>, Option<String>) {
     (package, description)
 }
 
+/// Whether `object_uri` is under `container_uri`, as a group's include is under
+/// its group.
+fn contains(container_uri: &str, object_uri: &str) -> bool {
+    object_uri
+        .strip_prefix(container_uri)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Confirms the object can no longer be read.
 ///
 /// Not-found is the success case. Anything else means the delete did not do
@@ -653,7 +667,9 @@ async fn verify_object_is_gone(
     }
 }
 
-/// The objects SAP reports as genuine references, ignoring hierarchy context.
+/// The objects SAP reports as genuine references, ignoring hierarchy context
+/// and the object's own container: a function group lists its includes in its
+/// main program, which SAP updates when one is deleted.
 async fn direct_usages(
     sap: &mut SapClient,
     identity: &AdtObjectIdentity,
@@ -662,10 +678,9 @@ async fn direct_usages(
         .await
         .map_err(AdtObjectDeletionError::UsageCheck)?;
     let mut usages: Vec<String> = Vec::new();
-    for reference in references
-        .iter()
-        .filter(|reference| reference.direct_result)
-    {
+    for reference in references.iter().filter(|reference| {
+        reference.direct_result && !contains(&reference.uri, &identity.object_uri)
+    }) {
         let owner = describe_reference(reference, &references);
         if !usages.contains(&owner) {
             usages.push(owner);
@@ -712,6 +727,20 @@ fn summarize(usages: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_group_contains_its_include_and_not_a_namesake() {
+        let group = "/sap/bc/adt/functions/groups/zsample";
+        assert!(contains(
+            group,
+            "/sap/bc/adt/functions/groups/zsample/includes/lzsamplef01"
+        ));
+        assert!(!contains(
+            group,
+            "/sap/bc/adt/functions/groups/zsample2/includes/lzsample2f01"
+        ));
+        assert!(!contains(group, group));
+    }
+
     use super::*;
 
     fn binding_identity() -> AdtObjectIdentity {
