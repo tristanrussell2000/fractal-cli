@@ -13,8 +13,7 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use thiserror::Error;
 
 use super::{
-    activation_request::{parse_activation_response, post_activation},
-    adt_message_severity::AdtMessageSeverity,
+    activation_request::activate_and_confirm,
     adt_object_uri::SOURCE_SUFFIX,
     adt_version::AdtVersion,
     client::{SapClient, SapClientError},
@@ -658,28 +657,18 @@ async fn activate_main_program(
     group_uri: &str,
     done: &str,
 ) -> Result<(), FunctionGroupLifecycleError> {
-    let failed = |reason: String| FunctionGroupLifecycleError::MainProgramNotActivated {
-        group: group.to_owned(),
-        done: done.to_owned(),
-        reason,
-    };
-    let response = post_activation(sap, group_uri, group)
+    // The group's own entry outlives the activation while the caller has a
+    // module of it staged; its main program's entry does not.
+    let main_program = format!("{group_uri}/source/main");
+    activate_and_confirm(sap, group_uri, group, &main_program)
         .await
-        .map_err(|error| failed(error.to_string()))?;
-    let parsed = parse_activation_response(&response).map_err(|error| failed(error.to_string()))?;
-    let errors: Vec<&str> = parsed
-        .messages
-        .iter()
-        .filter(|message| message.severity == AdtMessageSeverity::Error)
-        .map(|message| message.text.as_str())
-        .collect();
-    if errors.is_empty() && parsed.activation_executed != Some(false) {
-        Ok(())
-    } else if errors.is_empty() {
-        Err(failed("SAP did not activate it.".to_owned()))
-    } else {
-        Err(failed(errors.join(" ")))
-    }
+        .map_err(
+            |reason| FunctionGroupLifecycleError::MainProgramNotActivated {
+                group: group.to_owned(),
+                done: done.to_owned(),
+                reason,
+            },
+        )
 }
 
 /// The includes SAP generates for a group: `L<group>TOP` and `L<group>UXX`,

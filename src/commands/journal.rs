@@ -30,6 +30,7 @@ use fractal::sap::class_include::ClassInclude;
 use fractal::sap::function_group::group_of_part;
 use fractal::sap::object_family::AdtObjectFamily;
 use fractal::sap::repository_kind::RepositoryKind;
+use fractal::sap::text_elements::describe_state;
 use fractal::suggested_command::writes;
 
 #[derive(Debug, Serialize)]
@@ -404,7 +405,7 @@ fn content_paths(entry: &JournalEntry, blobs: &BlobStore) -> Vec<JournalContentP
                 paths.push((stream_label(object, stream), "active_before", content));
             }
         }
-        EntryRecord::MessageWrite { .. } => {}
+        EntryRecord::MessageWrite { .. } | EntryRecord::TextWrite { .. } => {}
         EntryRecord::Run { code, output, .. } => {
             paths.push((None, "code", code));
             if let Some(output) = output {
@@ -582,6 +583,22 @@ pub fn print_journal_show(result: &JournalShowOutput, output: OutputFormat) {
         EntryRecord::TableWrite { rows, .. } => rendered.push_str(&render_row_writes(rows)),
         EntryRecord::MessageWrite { messages, .. } => {
             rendered.push_str(&render_message_writes(messages));
+        }
+        EntryRecord::TextWrite { texts, .. } => {
+            rendered.push_str("\ntexts:\n");
+            for text in texts {
+                let label = format!("{} {}", text.section.as_str(), text.key);
+                let _ = writeln!(
+                    rendered,
+                    "  {label} before: {}",
+                    describe_state(text.before.as_ref())
+                );
+                let _ = writeln!(
+                    rendered,
+                    "  {label}  after: {}",
+                    describe_state(text.after.as_ref())
+                );
+            }
         }
         EntryRecord::Run { .. } => {
             rendered

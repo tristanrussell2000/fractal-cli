@@ -93,6 +93,16 @@ pub enum Command {
         #[command(subcommand)]
         command: MessageCommand,
     },
+    /// Read and set the text elements of a program, function group or class:
+    /// text symbols (TEXT-001), selection texts and list headings.
+    ///
+    /// A write names only the texts it changes; every other text is kept as
+    /// stored. It activates the texts at once: while they are staged, SAP's
+    /// syntax check of the program fails.
+    Text {
+        #[command(subcommand)]
+        command: TextCommand,
+    },
     /// Probes used while building a feature. Not a supported surface.
     #[command(hide = true)]
     Internal {
@@ -283,6 +293,66 @@ pub struct MessageSetArgs {
     pub(crate) transport: Option<String>,
     /// Write without recording the messages' previous texts, which gives up
     /// `fractal undo` for this write.
+    #[arg(long, default_value_t = false)]
+    pub(crate) no_journal: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TextCommand {
+    /// List the text elements: symbols with their key, text and room for
+    /// translations, selection texts, and list headings.
+    List(TextListArgs),
+    /// Set or remove text elements, then activate them.
+    ///
+    ///     fractal text set PROG:ZSAMPLE --symbol 001='Open items' --selection P_TEST='Test mode'
+    ///
+    /// A new symbol gets room for its own text unless --max-length says more;
+    /// an existing one keeps its room, grown to fit. Setting a selection text
+    /// drops its Dictionary reference. Refused while another user has the
+    /// texts staged, since activating would publish their change.
+    #[command(verbatim_doc_comment)]
+    Set(TextSetArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct TextListArgs {
+    /// The owner, as PROG:NAME, FUGR:NAME or CLAS:NAME.
+    pub(crate) object: String,
+    /// Read the active texts. Without it, the newest saved ones.
+    #[arg(long, value_enum)]
+    pub(crate) version: Option<VersionArg>,
+}
+
+#[derive(Debug, Args)]
+pub struct TextSetArgs {
+    /// The owner, as PROG:NAME, FUGR:NAME or CLAS:NAME, inside a configured
+    /// customer namespace.
+    pub(crate) object: String,
+    /// A text symbol, as KEY=TEXT, such as `001=Open items`; ABAP reads it as
+    /// TEXT-001. Repeat for more.
+    #[arg(long = "symbol", value_name = "KEY=TEXT")]
+    pub(crate) symbols: Vec<String>,
+    /// A selection text, as NAME=TEXT for a PARAMETERS or SELECT-OPTIONS name.
+    /// At most 30 characters. Not for a class.
+    #[arg(long = "selection", value_name = "NAME=TEXT")]
+    pub(crate) selections: Vec<String>,
+    /// A list heading, as `listHeader=TEXT` or `columnHeader_1=TEXT` to
+    /// `columnHeader_4`. Not for a class.
+    #[arg(long = "heading", value_name = "KEY=TEXT")]
+    pub(crate) headings: Vec<String>,
+    /// A symbol's room for translations, as KEY=N, at most 132. On its own it
+    /// changes only the room.
+    #[arg(long = "max-length", value_name = "KEY=N")]
+    pub(crate) max_lengths: Vec<String>,
+    /// A text to remove, as symbol:KEY, selection:NAME or heading:KEY.
+    #[arg(long = "remove", value_name = "SECTION:KEY")]
+    pub(crate) removals: Vec<String>,
+    /// Parent transport request. Required unless the owner is in a local ($)
+    /// package.
+    #[arg(long)]
+    pub(crate) transport: Option<String>,
+    /// Write without recording the previous texts, which gives up `fractal
+    /// undo` for this write.
     #[arg(long, default_value_t = false)]
     pub(crate) no_journal: bool,
 }

@@ -140,6 +140,13 @@ async fn a_new_group_include_is_listed_by_activating_the_groups_main_program() {
         .mount(&server)
         .await;
     activation().expect(1).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/sap/bc/adt/activation/inactiveobjects"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"<ioc:inactiveObjects xmlns:ioc="http://www.sap.com/abapxml/inactiveCtsObjects"/>"#,
+        ))
+        .mount(&server)
+        .await;
 
     let mut client = SapClient::new(
         &SESSION.profile(server.uri(), &["Z*"]),

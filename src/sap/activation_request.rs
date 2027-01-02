@@ -14,6 +14,7 @@ use super::{
     adt_message_severity::AdtMessageSeverity,
     client::{SapClient, SapClientError},
     find_attribute_value, find_non_empty_attribute,
+    worklist::probe_inactive_adt_source,
 };
 
 pub(super) const ACTIVATION_PATH: &str = "/sap/bc/adt/activation";
@@ -57,6 +58,42 @@ pub(super) async fn post_activation(
     name: &str,
 ) -> Result<String, SapClientError> {
     post_activation_of(sap, &[(object_uri, name)]).await
+}
+
+/// Activates one object and confirms it as the source path does, from the
+/// caller's worklist: it activated once `staged_uri`, its entry there, is
+/// gone. SAP's reply only supplies the reason when it is not. `Err` carries
+/// that reason.
+pub(super) async fn activate_and_confirm(
+    sap: &mut SapClient,
+    object_uri: &str,
+    name: &str,
+    staged_uri: &str,
+) -> Result<(), String> {
+    let response = post_activation(sap, object_uri, name)
+        .await
+        .map_err(|error| error.to_string())?;
+    let still_staged = probe_inactive_adt_source(sap, staged_uri)
+        .await
+        .map_err(|error| format!("whether it activated could not be confirmed: {error}"))?;
+    if !still_staged {
+        return Ok(());
+    }
+    let errors: Vec<String> = parse_activation_response(&response)
+        .map(|parsed| {
+            parsed
+                .messages
+                .into_iter()
+                .filter(|message| message.severity == AdtMessageSeverity::Error)
+                .map(|message| message.text)
+                .collect()
+        })
+        .unwrap_or_default();
+    Err(if errors.is_empty() {
+        "SAP left it inactive.".to_owned()
+    } else {
+        errors.join(" ")
+    })
 }
 
 /// Posts one activation request for several objects, which SAP activates

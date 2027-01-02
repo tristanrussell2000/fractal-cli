@@ -97,6 +97,8 @@ mod table_data;
 mod table_metadata;
 #[path = "main/table_preview.rs"]
 mod table_preview;
+#[path = "main/text_elements.rs"]
+mod text_elements;
 #[path = "main/transport_create.rs"]
 mod transport_create;
 #[path = "main/transport_search.rs"]

@@ -10,7 +10,7 @@ use clap::Parser;
 use cli::{
     AuthCommand, BindingCommand, Cli, Command, DumpCommand, EditCommand, GuardCommand,
     InternalCommand, JournalCommand, MessageCommand, ObjectCommand, PackageCommand, RoleCommand,
-    SelfCommand, SystemCommand, TableCommand, TransportCommand, UserCommand,
+    SelfCommand, SystemCommand, TableCommand, TextCommand, TransportCommand, UserCommand,
 };
 use commands::auth::{
     auth_list, auth_login, auth_password, auth_remove, auth_set, print_auth_list, print_auth_login,
@@ -542,6 +542,26 @@ async fn run(cli: &Cli, output: OutputFormat) -> i32 {
             run_and_print_with_async(
                 || message_set(cli.profile.as_deref(), args),
                 print_message_set,
+                output,
+            )
+            .await
+        }
+        Command::Text {
+            command: TextCommand::List(args),
+        } => {
+            run_and_print_with_async(
+                || commands::text::text_list(cli.profile.as_deref(), args),
+                commands::text::print_text_list,
+                output,
+            )
+            .await
+        }
+        Command::Text {
+            command: TextCommand::Set(args),
+        } => {
+            run_and_print_with_async(
+                || commands::text::text_set(cli.profile.as_deref(), args),
+                commands::text::print_text_set,
                 output,
             )
             .await

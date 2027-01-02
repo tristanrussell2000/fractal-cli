@@ -6,9 +6,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::sap::{
-    class_include::ClassInclude, editable_source::EditableAdtObjectType,
-    metadata_object::MetadataAdtObjectType, object_family::AdtObjectFamily,
+    class_include::ClassInclude,
+    editable_source::EditableAdtObjectType,
+    metadata_object::MetadataAdtObjectType,
+    object_family::AdtObjectFamily,
     repository_kind::RepositoryKind,
+    text_elements::{TextOwner, TextSection},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +209,13 @@ pub enum EntryRecord {
     MessageWrite {
         class: ObjectRef,
         messages: Vec<RecordedMessage>,
+    },
+    /// One `text set`'s entries, written and activated together. `pool` is
+    /// the text pool's own URI.
+    TextWrite {
+        owner: TextOwner,
+        pool: ObjectRef,
+        texts: Vec<RecordedText>,
     },
     /// One committed `fractal run`: the code, and what it printed. A record,
     /// not a before-image: Fractal cannot know what the code changed, so it
@@ -507,6 +517,30 @@ pub struct RecordedMessage {
     pub after: MessageState,
 }
 
+/// A text element's content: what `text set` writes and `undo` restores.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextState {
+    pub text: String,
+    /// A symbol's room for translations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<usize>,
+    /// A selection text that takes its label from the Dictionary.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dictionary_reference: bool,
+}
+
+/// One text element a write changed, on either side of it. Absent on a side
+/// where the pool held no text for the key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedText {
+    pub section: TextSection,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<TextState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<TextState>,
+}
+
 /// One row write, and the row on either side of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordedRow {
@@ -561,6 +595,7 @@ impl EntryRecord {
             Self::Delete { .. } => "delete",
             Self::TableWrite { .. } => "table_write",
             Self::MessageWrite { .. } => "message_write",
+            Self::TextWrite { .. } => "text_write",
             Self::Run { .. } => "run",
         }
     }
@@ -573,6 +608,7 @@ impl EntryRecord {
             Self::Delete { object, .. } => object.uri(),
             Self::TableWrite { table, .. } => &table.uri,
             Self::MessageWrite { class, .. } => &class.uri,
+            Self::TextWrite { pool, .. } => &pool.uri,
             Self::Run { executor, .. } => &executor.uri,
         }
     }
@@ -584,6 +620,7 @@ impl EntryRecord {
             Self::Delete { object, .. } => object.name(),
             Self::TableWrite { table, .. } => &table.name,
             Self::MessageWrite { class, .. } => &class.name,
+            Self::TextWrite { pool, .. } => &pool.name,
             Self::Run { executor, .. } => &executor.name,
         }
     }
@@ -595,6 +632,7 @@ impl EntryRecord {
             Self::Delete { object, .. } => object.family().repository_kind(),
             Self::TableWrite { .. } => RepositoryKind::Tabl,
             Self::MessageWrite { .. } => RepositoryKind::Msag,
+            Self::TextWrite { owner, .. } => owner.kind(),
             Self::Run { .. } => RepositoryKind::Clas,
         }
     }
@@ -638,7 +676,7 @@ impl EntryRecord {
                 .flat_map(|row| [Some(&row.before), row.after.as_ref()])
                 .flatten()
                 .collect(),
-            Self::MessageWrite { .. } => Vec::new(),
+            Self::MessageWrite { .. } | Self::TextWrite { .. } => Vec::new(),
             Self::Run { code, output, .. } => [Some(code), output.as_ref()]
                 .into_iter()
                 .flatten()
@@ -668,6 +706,7 @@ impl JournalEntry {
             EntryRecord::Delete { .. }
             | EntryRecord::TableWrite { .. }
             | EntryRecord::MessageWrite { .. }
+            | EntryRecord::TextWrite { .. }
             | EntryRecord::Run { .. } => None,
         }
     }
@@ -680,6 +719,7 @@ impl JournalEntry {
             EntryRecord::Activate { .. }
             | EntryRecord::TableWrite { .. }
             | EntryRecord::MessageWrite { .. }
+            | EntryRecord::TextWrite { .. }
             | EntryRecord::Run { .. } => None,
         }
     }
@@ -711,6 +751,7 @@ impl JournalEntry {
             EntryRecord::Delete { .. }
             | EntryRecord::TableWrite { .. }
             | EntryRecord::MessageWrite { .. }
+            | EntryRecord::TextWrite { .. }
             | EntryRecord::Run { .. } => None,
         }
     }

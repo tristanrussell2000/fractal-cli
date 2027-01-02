@@ -267,6 +267,7 @@ fn recorded_row(entry: &JournalEntry) -> Option<&RecordedRow> {
         EntryRecord::Activate { .. }
         | EntryRecord::Delete { .. }
         | EntryRecord::MessageWrite { .. }
+        | EntryRecord::TextWrite { .. }
         | EntryRecord::Run { .. } => None,
     }
 }

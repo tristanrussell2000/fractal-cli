@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Text elements can be read and set**: `fractal text list PROG:<name>` (also `FUGR:` and
+  `CLAS:`) lists text symbols with their room for translations, selection texts and list headings,
+  and `fractal text set` changes them with `--symbol 001=…`, `--selection P_TEST=…`, `--heading
+  listHeader=…`, `--max-length` and `--remove`. Only the texts named change; the rest are written
+  back as stored, under the pool's lock. A write activates the texts at once, because while they
+  are staged SAP's syntax check of the program fails, and it is refused while another user has them
+  staged. Lengths are checked first, including the 71 and 255 characters SAP would silently cut a
+  list or column header to. Each write is journaled, and `fractal undo` puts the texts back.
+
+### Fixed
+
+- Creating or deleting a function group's include judged the activation of the group's main
+  program by SAP's reply, which can say `activationExecuted="false"` after an activation that
+  worked. It now checks that the main program has left the worklist.
+
 ## 0.21.0
 
 ### Added

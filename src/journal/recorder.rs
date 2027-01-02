@@ -27,10 +27,11 @@ use super::JournalError;
 use super::blobs::BlobStore;
 use super::entry::{
     ActivationImages, ContentRef, EntryRecord, EntryStatus, EntrySystem, JournalEntry, ObjectRef,
-    RecordedMessage, RecordedObject, RecordedRow, RowWrite, Stream,
+    RecordedMessage, RecordedObject, RecordedRow, RecordedText, RowWrite, Stream,
 };
 use super::paths;
 use super::store::EntryStore;
+use crate::sap::text_elements::TextOwner;
 
 /// The journal for one SAP system.
 ///
@@ -244,6 +245,26 @@ impl Journal {
             transport,
             None,
             EntryRecord::MessageWrite { class, messages },
+            &[],
+        )
+    }
+
+    /// Records text elements about to be written and activated.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError`] when the entry cannot be written.
+    pub fn begin_text_write(
+        &self,
+        owner: TextOwner,
+        pool: ObjectRef,
+        texts: Vec<RecordedText>,
+        transport: Option<String>,
+    ) -> Result<JournalEntry, JournalError> {
+        self.create(
+            transport,
+            None,
+            EntryRecord::TextWrite { owner, pool, texts },
             &[],
         )
     }

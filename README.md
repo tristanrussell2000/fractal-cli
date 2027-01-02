@@ -210,6 +210,14 @@ without an active English long text. A class in a transportable package needs `-
 without one SAP writes the messages and records them in no request. Each write is journalled, so
 `fractal undo --type MSAG --name ZSAMPLE_MESSAGES` puts changed messages back and deletes added ones.
 
+A program's, function group's or class's text elements are read with `fractal text list
+PROG:ZSAMPLE` and changed with `fractal text set PROG:ZSAMPLE --symbol 001='Open items' --selection
+P_TEST='Test mode'` (also `--heading listHeader=…`, `--max-length 001=40` and `--remove
+symbol:001`). Only the texts named change, and the write activates them: SAP's syntax check of a
+program fails while its texts are staged. A new symbol gets room for its own text unless
+`--max-length` says more. Each write is journalled, and `fractal undo --type PROG --name ZSAMPLE`
+puts the texts back.
+
 When a `class-run` or a published service fails with a bare HTTP 500, the short dump is the
 explanation. `fractal dump show --latest` reads your newest one: the runtime error, the source URI
 and line it stopped at, the error analysis and the call stack. `fractal dump list` lists your
@@ -378,13 +386,13 @@ fractal journal clear --older-than 30    # apply the retention policy
 **This is a short-horizon undo buffer, not a backup.** Be clear about what it does not cover:
 
 - Only operations that reach the **active** version are recorded: `edit activate`,
-  `fractal delete`, `table set | insert | remove --execute` and `message set`. Inactive edits are not. `edit set`, `edit patch` and `edit set-xml` stage
+  `fractal delete`, `table set | insert | remove --execute`, `message set` and `text set`. Inactive edits are not. `edit set`, `edit patch` and `edit set-xml` stage
   work without publishing it, and what gets recorded is the activation that follows.
 - Entries are pruned by age and by count, so old ones go. The newest entry for each object is
   always kept.
 - The journal is **local to one machine and one user**, under your OS data directory. It is not
   shared, not transported, and not a substitute for a transport request.
-- `--no-journal` on `edit activate`, `fractal delete` and `message set` skips it entirely.
+- `--no-journal` on `edit activate`, `fractal delete`, `message set` and `text set` skips it entirely.
 
 Undoing an activation is three steps, not one: the previous active version is written as
 inactive, activated, and the pending work the activation consumed is put back — so the object

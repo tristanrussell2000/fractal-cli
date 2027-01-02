@@ -56,6 +56,7 @@ pub mod staged_work;
 pub mod table;
 pub mod table_undo;
 pub mod table_write;
+pub mod text_elements;
 pub mod transport;
 pub mod transport_check;
 pub mod transport_search;

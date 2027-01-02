@@ -37,6 +37,7 @@ pub mod self_update;
 pub mod system;
 pub mod table;
 pub mod table_write;
+pub mod text;
 pub mod transport;
 pub mod undo;
 pub mod unit_test;

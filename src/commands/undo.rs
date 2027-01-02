@@ -15,7 +15,7 @@ use crate::{
     reported::Reported,
 };
 use fractal::journal::blobs::BlobStore;
-use fractal::journal::entry::{ActivationUndoStep, EntryRecord, JournalEntry};
+use fractal::journal::entry::{ActivationUndoStep, EntryRecord, JournalEntry, RecordedText};
 use fractal::journal::paths;
 use fractal::journal::recorder::Journal;
 use fractal::journal::store::EntryStore;
@@ -25,6 +25,7 @@ use fractal::sap::message_class::{Message, MessageUndoRequest, undo_messages};
 use fractal::sap::object_family::AdtObjectFamily;
 use fractal::sap::repository_kind::RepositoryKind;
 use fractal::sap::table_undo::{plan_table_undo, undo_table_write};
+use fractal::sap::text_elements::{TextUndoRequest, describe_state, undo_texts};
 use fractal::sap::undo::{
     StreamUndo, UndoOutcome, UndoPlan, plan_activation_undo, undo_activation,
 };
@@ -41,6 +42,29 @@ pub enum UndoOutput {
     Activation(Box<ActivationUndoOutput>),
     TableRow(Box<TableRowUndoOutput>),
     Messages(Box<MessageUndoOutput>),
+    Texts(Box<TextUndoOutput>),
+}
+
+/// A reversed `text set`.
+#[derive(Debug, Serialize)]
+pub struct TextUndoOutput {
+    ok: bool,
+    profile: String,
+    dry_run: bool,
+    entry_id: String,
+    operation: &'static str,
+    object_type: &'static str,
+    name: String,
+    transport: Option<String>,
+    status: &'static str,
+    /// Each text put back: `before` is what it held, `after` what it holds now.
+    restored: Vec<RecordedText>,
+    /// Already as they were before the write, so left alone.
+    already_reverted: Vec<String>,
+    /// Changed since the write and reversed anyway, because of --force.
+    overridden: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
 }
 
 /// A reversed `message set`.
@@ -219,6 +243,10 @@ pub async fn object_undo(
             overridden: result.overridden,
             warning: still_locked_warning(result.still_locked),
         })));
+    }
+
+    if matches!(entry.record, EntryRecord::TextWrite { .. }) {
+        return undo_text_write(&mut client, &policy, &journal, &entry, profile_name, args).await;
     }
 
     // A table write is reversed by its own path: one guarded statement, not
@@ -477,6 +505,48 @@ fn stream_output(stream: &StreamUndo) -> StreamUndoOutput {
     }
 }
 
+/// Reverses a recorded `text set`.
+async fn undo_text_write(
+    sap: &mut SapClient,
+    policy: &fractal::config::EditPolicy,
+    journal: &Journal,
+    entry: &JournalEntry,
+    profile_name: String,
+    args: &UndoArgs,
+) -> Result<UndoOutput, Reported> {
+    let result = undo_texts(
+        sap,
+        policy,
+        journal,
+        TextUndoRequest {
+            entry,
+            transport: args.transport.as_deref(),
+            force: args.force,
+            dry_run: args.dry_run,
+        },
+    )
+    .await?;
+    Ok(UndoOutput::Texts(Box::new(TextUndoOutput {
+        ok: true,
+        profile: profile_name,
+        dry_run: args.dry_run,
+        entry_id: result.entry_id,
+        operation: "text_write",
+        object_type: result.owner.as_str(),
+        name: result.name,
+        transport: result.transport,
+        status: match (args.dry_run, result.restored.is_empty()) {
+            (true, _) => "would_restore",
+            (false, false) => "restored",
+            (false, true) => "already_reverted",
+        },
+        restored: result.restored,
+        already_reverted: result.already_reverted,
+        overridden: result.overridden,
+        warning: still_locked_warning(result.still_locked),
+    })))
+}
+
 /// The three steps, spelled out. Step 3 is the one worth naming explicitly:
 /// without it an undo silently discards whatever pending work the activation
 /// consumed.
@@ -490,6 +560,7 @@ fn steps(plan: &UndoPlan) -> Vec<String> {
         EntryRecord::Delete { .. }
         | EntryRecord::TableWrite { .. }
         | EntryRecord::MessageWrite { .. }
+        | EntryRecord::TextWrite { .. }
         | EntryRecord::Run { .. } => "content",
     };
     let short = |sha256: Option<&String>| {
@@ -575,6 +646,7 @@ pub fn print_object_undo(result: &UndoOutput, output: OutputFormat) {
         UndoOutput::Activation(activation) => activation.dry_run,
         UndoOutput::TableRow(row) => row.dry_run,
         UndoOutput::Messages(messages) => messages.dry_run,
+        UndoOutput::Texts(texts) => texts.dry_run,
     };
     announce(dry_run, ToWrite::DropDryRun);
     if matches!(output, OutputFormat::Json) {
@@ -585,6 +657,42 @@ pub fn print_object_undo(result: &UndoOutput, output: OutputFormat) {
         UndoOutput::Activation(activation) => print_activation_undo(activation),
         UndoOutput::TableRow(row) => print_table_row_undo(row),
         UndoOutput::Messages(messages) => print_message_undo(messages),
+        UndoOutput::Texts(texts) => print_text_undo(texts),
+    }
+}
+
+fn print_text_undo(result: &TextUndoOutput) {
+    outln!(
+        "{} entry {} on the text elements of {} {}",
+        if result.dry_run {
+            "would undo"
+        } else {
+            "undid"
+        },
+        result.entry_id,
+        result.object_type,
+        result.name
+    );
+    outln!("status: {}", result.status);
+    for text in &result.restored {
+        outln!(
+            "  {} {} back to: {}",
+            text.section.as_str(),
+            text.key,
+            describe_state(text.after.as_ref())
+        );
+    }
+    if !result.already_reverted.is_empty() {
+        outln!("already as before: {}", result.already_reverted.join(", "));
+    }
+    if !result.overridden.is_empty() {
+        outln!(
+            "forced past later changes to: {}",
+            result.overridden.join(", ")
+        );
+    }
+    if let Some(warning) = &result.warning {
+        outln!("warning: {warning}");
     }
 }
 
